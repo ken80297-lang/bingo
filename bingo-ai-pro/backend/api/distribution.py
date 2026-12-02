@@ -1,12 +1,14 @@
 from __future__ import annotations
 
-from datetime import date as date_type
+from datetime import date as date_type, datetime, timedelta
 from hashlib import sha256
 
 from fastapi import APIRouter, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
+from collectors.taiwan_lottery_collector import TAIPEI_TZ
 from database.official_draw_store import get_official_draws_by_date
+from providers.auzo import get_distribution_draws
 
 router = APIRouter(prefix="/api", tags=["distribution"])
 
@@ -16,13 +18,30 @@ def distribution(
     request: Request,
     date: str = Query(..., pattern=r"^\d{4}-\d{2}-\d{2}$"),
     compact: bool = False,
+    include_backup: bool = False,
 ) -> Response:
-    date_type.fromisoformat(date)
+    day = date_type.fromisoformat(date)
     draws = get_official_draws_by_date(date)
+    backup_count = 0
+    if include_backup:
+        now = datetime.now(TAIPEI_TZ)
+        ready = now - timedelta(seconds=50)
+        expected = 203 if day < now.date() else 0
+        if day == ready.date():
+            minutes_since_first = ready.hour * 60 + ready.minute - (7 * 60 + 5)
+            expected = max(0, min(203, minutes_since_first // 5 + 1))
+        if len(draws) < expected:
+            backup = {row["issue"]: row for row in get_distribution_draws(day, now)}
+            official = {str(row["issue"]): row for row in draws}
+            backup_count = len(backup.keys() - official.keys())
+            draws = sorted((backup | official).values(), key=lambda row: int(row["issue"]), reverse=True)
     if compact:
         fields = ("issue", "numbers", "super_number", "draw_time")
         draws = [{key: draw.get(key) for key in fields} for draw in draws]
-    response = JSONResponse({"date": date, "count": len(draws), "draws": draws})
+    payload = {"date": date, "count": len(draws), "draws": draws}
+    if include_backup:
+        payload["backup_count"] = backup_count
+    response = JSONResponse(payload)
     # Hash the complete representation so corrections to older rows also refresh.
     etag = '"' + sha256(response.body).hexdigest() + '"'
     headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
