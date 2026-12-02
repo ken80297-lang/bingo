@@ -41,14 +41,14 @@ html.annotation-drawing #annotationHost,html.annotation-drawing #annotationHost 
 </div>
 <section id="sixDraws" class="six-draws" aria-label="最近六期開獎數字陣列"></section>
 <div class="table-wrap" id="annotationHost"><svg id="annotationLayer" class="annotation-layer" xmlns="http://www.w3.org/2000/svg" aria-label="個人標記畫板" width="1" height="1"><rect width="100%" height="100%" fill="transparent" pointer-events="all"/><g id="annotationPaths" pointer-events="none"></g></svg><table id="grid"><colgroup><col style="width:92px"><col style="width:54px"><col style="width:42px"><col span="80" style="width:24px"></colgroup><thead><tr id="head"><th class="issue head-issue">期號</th><th class="time head-time">時間</th><th class="odd-even head-odd-even">單雙</th></tr></thead><tbody id="body"></tbody></table></div>
-<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
+<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="backupSource"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
 </main>
 <script>
 const pad=n=>String(n).padStart(2,'0'); const localDate=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
 const dateEl=document.getElementById('date'),body=document.getElementById('body'),head=document.getElementById('head');
 for(let n=1;n<=80;n++){const th=document.createElement('th');th.textContent=pad(n);head.appendChild(th)}
 dateEl.value=localDate();
-function nextTime(t){if(!t)return '';const m=t.match(/(\d{1,2}):(\d{2})/);if(!m)return '';let x=+m[1]*60 + +m[2]+5;return pad(Math.floor(x/60)%24)+':'+pad(x%60)}
+function nextTime(t){if(!t||t==='23:55')return '';const m=t.match(/(\d{1,2}):(\d{2})/);if(!m)return '';let x=+m[1]*60 + +m[2]+5;return pad(Math.floor(x/60)%24)+':'+pad(x%60)}
 function cleanTime(v){
  const s=String(v||'');
  const iso=s.match(/T(\d{2}):(\d{2})/);
@@ -99,13 +99,14 @@ async function load(){
   const requestedDate=dateEl.value;
   const headers={};
   if(load.etagDate===requestedDate&&load.etag)headers['If-None-Match']=load.etag;
-  const r=await fetch('/api/distribution?compact=true&date='+encodeURIComponent(requestedDate),{cache:'no-store',headers});
+  const r=await fetch('/api/distribution?compact=true&include_backup=true&date='+encodeURIComponent(requestedDate),{cache:'no-store',headers});
   if(dateEl.value!==requestedDate)return;
   if(r.status===304){document.getElementById('msg').textContent=body.children.length?'':'當日尚無資料';return}
   if(!r.ok)throw new Error('HTTP '+r.status);
   const p=await r.json(),rows=p.draws||[];
   if(dateEl.value!==requestedDate)return;
   load.etag=r.headers.get('ETag');load.etagDate=requestedDate;
+  document.getElementById('backupSource').textContent=p.backup_count?'奧索備援 '+p.backup_count+' 期':'';
   document.getElementById('msg').textContent=rows.length?'':'當日尚無資料';
   const signature=JSON.stringify(rows.map(d=>[d.issue,d.numbers,d.super_number,d.draw_time]));
   if(load.lastSignature===signature && load.lastDate===dateEl.value)return;
@@ -136,7 +137,7 @@ async function load(){
   document.getElementById('day').textContent=dateEl.value+(dateEl.value===localDate()?'（今天）':'');
   document.getElementById('count').textContent=rows.length;
   document.getElementById('latest').textContent=rows[0]?(rows[0].issue+'（'+cleanTime(rows[0].draw_time)+'）'):'—';
-  const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time)):'';document.getElementById('next').textContent=(dateEl.value===localDate()&&nt)?'下一期：'+nt:'';
+  const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time)):'07:05';document.getElementById('next').textContent=(dateEl.value===localDate()&&nt)?'下一期：'+nt:'';
   document.getElementById('msg').textContent=rows.length?'':'當日尚無資料';
  }catch(e){document.getElementById('msg').innerHTML='<span class="error">載入失敗：'+e.message+'</span>'}
  finally{load.inFlight=false;if(load.pending){load.pending=false;load()}}
