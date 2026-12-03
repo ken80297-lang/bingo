@@ -82,7 +82,7 @@ def get_distribution_draws(day: date, now: datetime) -> list[dict]:
             logger.warning("Auzo distribution backup unavailable for %s: %s", day, exc)
         if len(_CACHE) >= 8 and day not in _CACHE:
             del _CACHE[min(_CACHE, key=lambda key: _CACHE[key][0])]
-        _CACHE[day] = (monotonic() + 20, cached)
+        _CACHE[day] = (monotonic() + 15, cached)
         return cached
 
 
