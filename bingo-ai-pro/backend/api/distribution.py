@@ -25,7 +25,7 @@ def distribution(
     backup_count = 0
     if include_backup:
         now = datetime.now(TAIPEI_TZ)
-        ready = now - timedelta(seconds=50)
+        ready = now - timedelta(seconds=40)
         expected = 203 if day < now.date() else 0
         if day == ready.date():
             minutes_since_first = ready.hour * 60 + ready.minute - (7 * 60 + 5)
