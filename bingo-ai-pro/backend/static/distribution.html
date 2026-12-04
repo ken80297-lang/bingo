@@ -154,7 +154,7 @@ function connectDrawStream(){
 connectDrawStream();
 // Five-second fallback while disconnected; periodic reconciliation also covers
 // writes from another process and reconnect races without downloading all day repeatedly.
-setInterval(()=>{if(!document.hidden&&dateEl.value===localDate()&&(!drawStream||drawStream.readyState!==1||Date.now()-lastDrawStreamActivity>=30000)){load();if(drawStream&&drawStream.readyState===1)lastDrawStreamActivity=Date.now()}},5000);
+setInterval(()=>{if(!document.hidden&&dateEl.value===localDate()&&(!drawStream||drawStream.readyState!==1||Date.now()-lastDrawStreamActivity>=15000)){load();if(drawStream&&drawStream.readyState===1)lastDrawStreamActivity=Date.now()}},5000);
 document.addEventListener('visibilitychange',()=>{if(document.hidden){if(drawStream)drawStream.close();drawStream=null}else{load();connectDrawStream()}});
 window.addEventListener('pagehide',()=>{if(drawStream)drawStream.close();drawStream=null});
 window.addEventListener('pageshow',connectDrawStream);
