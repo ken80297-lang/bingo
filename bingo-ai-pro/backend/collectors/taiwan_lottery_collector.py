@@ -154,8 +154,11 @@ def fetch_official_bingo_results(
             and page_size == 1
             and query_date == datetime.now(TAIPEI_TZ).date().isoformat()
         )
+        # Keep the official latest URL cacheable. A cache-busting query
+        # forces the CDN to fetch its origin and can receive an edge FORBIDDEN.
+        # Historical date queries remain explicitly fresh when requested.
         params = (
-            {"_": str(time.time_ns())}
+            {}
             if latest_endpoint
             else {
                 "openDate": query_date,
@@ -163,8 +166,6 @@ def fetch_official_bingo_results(
                 "pageSize": page_size,
             }
         )
-        # The official CDN can serve a previous draw for the fixed URL even
-        # with no-cache headers. Give every fresh poll a distinct cache key.
         if fresh and not latest_endpoint:
             params["_"] = str(time.time_ns())
         headers = {
@@ -176,7 +177,7 @@ def fetch_official_bingo_results(
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
             ),
         }
-        if fresh:
+        if fresh and not latest_endpoint:
             headers.update({"Cache-Control": "no-cache", "Pragma": "no-cache"})
         endpoint = OFFICIAL_BINGO_LATEST_URL if latest_endpoint else OFFICIAL_BINGO_URL
         diagnostic["api_endpoint"] = endpoint.rsplit("/", 1)[-1]
