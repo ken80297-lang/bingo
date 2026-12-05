@@ -41,7 +41,7 @@ html.annotation-drawing #annotationHost,html.annotation-drawing #annotationHost 
 </div>
 <section id="sixDraws" class="six-draws" aria-label="最近六期開獎數字陣列"></section>
 <div class="table-wrap" id="annotationHost"><svg id="annotationLayer" class="annotation-layer" xmlns="http://www.w3.org/2000/svg" aria-label="個人標記畫板" width="1" height="1"><rect width="100%" height="100%" fill="transparent" pointer-events="all"/><g id="annotationPaths" pointer-events="none"></g></svg><table id="grid"><colgroup><col style="width:92px"><col style="width:54px"><col style="width:42px"><col span="80" style="width:24px"></colgroup><thead><tr id="head"><th class="issue head-issue">期號</th><th class="time head-time">時間</th><th class="odd-even head-odd-even">單雙</th></tr></thead><tbody id="body"></tbody></table></div>
-<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="backupSource"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
+<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="databaseSource" role="status"></span><span id="backupSource"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
 </main>
 <script>
 const pad=n=>String(n).padStart(2,'0'); const localDate=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
@@ -93,6 +93,7 @@ function renderSixDraws(rows){
 
 const OFFICIAL_API_BASE='https://api.taiwanlottery.com/TLCAPIWeB/Lottery/';
 const officialHistoryCache=new Map(),officialHistoryInFlight=new Map();
+const officialSyncSignatures=new Map();let officialSyncInFlight=null;
 function scheduledOfficialDrawTime(issue,drawDate){
  const parts=String(drawDate||'').split('-').map(Number);
  if(parts.length!==3||parts.some(n=>!Number.isFinite(n)))return null;
@@ -147,6 +148,23 @@ async function getOfficialHistory(drawDate){
  officialHistoryInFlight.set(drawDate,task);
  try{return await task}catch(error){officialHistoryInFlight.delete(drawDate);throw error}finally{officialHistoryInFlight.delete(drawDate)}
 }
+async function syncOfficialDraws(drawDate,draws){
+ if(officialSyncInFlight)return officialSyncInFlight;
+ const candidates=(draws||[]).filter(d=>String(d.issue||'').trim()&&Array.isArray(d.numbers)&&d.numbers.length===20);
+ const changed=candidates.filter(d=>{
+  const key=drawDate+':'+String(d.issue),signature=JSON.stringify([d.draw_time||null,d.numbers,d.super_number??null]);
+  return officialSyncSignatures.get(key)!==signature;
+ });
+ if(!changed.length)return;
+ officialSyncInFlight=(async()=>{
+  const response=await fetch('/api/official/browser-ingest',{method:'POST',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({draw_date:drawDate,draws:changed.map(d=>({issue:String(d.issue),draw_time:d.draw_time||null,numbers:d.numbers,super_number:d.super_number??null}))})});
+  let result={};try{result=await response.json()}catch(_){}
+  if(!response.ok||result.status!=='ok')throw new Error(result.detail?.message||result.detail||('HTTP '+response.status));
+  changed.forEach(d=>officialSyncSignatures.set(drawDate+':'+String(d.issue),JSON.stringify([d.draw_time||null,d.numbers,d.super_number??null])));
+  document.getElementById('databaseSource').textContent='已回存資料庫 '+result.saved+' 期（最新 '+result.latest_issue+'）';
+ })();
+ try{await officialSyncInFlight}finally{officialSyncInFlight=null}
+}
 async function fetchOfficialLatest(drawDate){
  const content=await fetchOfficialJson(OFFICIAL_API_BASE+'LatestBingoResult');
  const row=content.lotteryBingoLatestPost;
@@ -188,6 +206,7 @@ async function load(){
    }catch(error){officialError=error}
   }
   if(dateEl.value!==requestedDate)return;
+  if(officialRows.length)syncOfficialDraws(requestedDate,officialRows).catch(error=>{document.getElementById('databaseSource').textContent='資料庫回存失敗';console.warn('official browser database sync failed',error)});
   const merged=new Map(rows.map(draw=>[String(draw.issue),draw]));
   officialRows.forEach(draw=>{
    const key=String(draw.issue),previous=merged.get(key);
