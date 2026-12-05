@@ -11,6 +11,7 @@ from services.http_client import safe_get_json
 logger = logging.getLogger(__name__)
 
 OFFICIAL_BINGO_URL = "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/BingoResult"
+OFFICIAL_BINGO_LATEST_URL = "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/LatestBingoResult"
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 _LAST_FETCH_DIAGNOSTICS: list[dict] = []
 
@@ -145,15 +146,21 @@ def fetch_official_bingo_results(
         "fresh": fresh,
     }
     try:
-        params = {
-            "openDate": query_date,
-            "pageNum": page_num,
-            "pageSize": page_size,
-        }
+        # Realtime collection uses the official latest endpoint; date-range
+        # lookups keep using BingoResult for history/backfill.
+        latest_endpoint = fresh and page_num == 1 and page_size == 1
+        params = (
+            {"_": str(time.time_ns())}
+            if latest_endpoint
+            else {
+                "openDate": query_date,
+                "pageNum": page_num,
+                "pageSize": page_size,
+            }
+        )
         # The official CDN can serve a previous draw for the fixed URL even
-        # with no-cache headers. Use a new cache key for each realtime poll;
-        # this stays one request and one row, with no extra retry or fetch.
-        if fresh:
+        # with no-cache headers. Give every fresh poll a distinct cache key.
+        if fresh and not latest_endpoint:
             params["_"] = str(time.time_ns())
         headers = {
             "Accept": "application/json, text/plain, */*",
@@ -166,7 +173,9 @@ def fetch_official_bingo_results(
         }
         if fresh:
             headers.update({"Cache-Control": "no-cache", "Pragma": "no-cache"})
-        result = safe_get_json(OFFICIAL_BINGO_URL, params=params, headers=headers)
+        endpoint = OFFICIAL_BINGO_LATEST_URL if latest_endpoint else OFFICIAL_BINGO_URL
+        diagnostic["api_endpoint"] = endpoint.rsplit("/", 1)[-1]
+        result = safe_get_json(endpoint, params=params, headers=headers)
         diagnostic.update(
             {
                 "http_ok": result.get("ok"),
@@ -189,7 +198,12 @@ def fetch_official_bingo_results(
             _remember_diagnostic(diagnostic)
             return []
 
-        rows = ((payload.get("content") or {}).get("bingoQueryResult") or [])
+        content = payload.get("content") or {}
+        if latest_endpoint:
+            latest_row = content.get("lotteryBingoLatestPost")
+            rows = [latest_row] if isinstance(latest_row, dict) else []
+        else:
+            rows = content.get("bingoQueryResult") or []
         diagnostic["row_count"] = len(rows)
         diagnostic["total_size"] = (payload.get("content") or {}).get("totalSize")
         observed_at = datetime.now(timezone.utc).isoformat()  # Backend observation, not official publication.
@@ -200,18 +214,24 @@ def fetch_official_bingo_results(
             open_order_numbers = _as_numbers(row.get("openShowOrder"))
             if not issue or len(numbers) != 20 or len(set(numbers)) != 20:
                 continue
+            draw_date = _draw_date(query_date, row.get("dDate"))
+            # Never import yesterday's cached latest draw into today's poll.
+            if latest_endpoint and draw_date != query_date:
+                continue
             draw_time, parse_reason = _parse_draw_time(row.get("dDate"))
             _record_draw_time_parse_failure(issue, row.get("dDate"), parse_reason)
             if draw_time is None and parse_reason in {"missing", "placeholder_datetime"}:
                 draw_time = _scheduled_draw_time(issue, query_date)
+            prize_num = row.get("prizeNum") or {}
+            super_number = prize_num.get("bullEye") if latest_endpoint else row.get("bullEyeTop")
             draws.append(
                 {
                     "issue": str(issue),
-                    "draw_date": _draw_date(query_date, row.get("dDate")),
+                    "draw_date": draw_date,
                     "draw_time": draw_time,
                     "numbers": numbers,
                     "open_order_numbers": open_order_numbers,
-                    "super_number": _as_int(row.get("bullEyeTop")),
+                    "super_number": _as_int(super_number),
                     "win_no_only": bool(row.get("winNoOnly")),
                     "source": "taiwan_lottery",
                     "fetched_at": observed_at,
