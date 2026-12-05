@@ -41,7 +41,7 @@ html.annotation-drawing #annotationHost,html.annotation-drawing #annotationHost 
 </div>
 <section id="sixDraws" class="six-draws" aria-label="最近六期開獎數字陣列"></section>
 <div class="table-wrap" id="annotationHost"><svg id="annotationLayer" class="annotation-layer" xmlns="http://www.w3.org/2000/svg" aria-label="個人標記畫板" width="1" height="1"><rect width="100%" height="100%" fill="transparent" pointer-events="all"/><g id="annotationPaths" pointer-events="none"></g></svg><table id="grid"><colgroup><col style="width:92px"><col style="width:54px"><col style="width:42px"><col span="80" style="width:24px"></colgroup><thead><tr id="head"><th class="issue head-issue">期號</th><th class="time head-time">時間</th><th class="odd-even head-odd-even">單雙</th></tr></thead><tbody id="body"></tbody></table></div>
-<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="backupSource"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
+<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="backupSource"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
 </main>
 <script>
 const pad=n=>String(n).padStart(2,'0'); const localDate=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
@@ -91,34 +91,130 @@ function renderSixDraws(rows){
  host.appendChild(fragment);
 }
 
+const OFFICIAL_API_BASE='https://api.taiwanlottery.com/TLCAPIWeB/Lottery/';
+const officialHistoryCache=new Map(),officialHistoryInFlight=new Map();
+function scheduledOfficialDrawTime(issue,drawDate){
+ const parts=String(drawDate||'').split('-').map(Number);
+ if(parts.length!==3||parts.some(n=>!Number.isFinite(n)))return null;
+ const dayOffset=Math.round((Date.UTC(parts[0],parts[1]-1,parts[2])-Date.UTC(2026,8,24))/86400000);
+ const expectedLast=115054201+dayOffset*203,firstIssue=expectedLast-202;
+ const drawIndex=Number(issue)-firstIssue;
+ if(!Number.isInteger(drawIndex)||drawIndex<0||drawIndex>=203)return null;
+ const minutes=425+drawIndex*5-480;
+ return new Date(Date.UTC(parts[0],parts[1]-1,parts[2],0,minutes)).toISOString();
+}
+function normalizeOfficialDraw(row,drawDate){
+ if(!row)return null;
+ const issue=String(row.drawTerm||'').trim();
+ const numbers=[...new Set((row.bigShowOrder||[]).map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=80))];
+ const superNumber=Number(row.bullEyeTop??row.prizeNum?.bullEye??row.bullEye);
+ if(!issue||numbers.length!==20||!Number.isInteger(superNumber)||superNumber<1||superNumber>80)return null;
+ let drawTime=null;
+ const rawTime=String(row.dDate||'');
+ if(rawTime&&!rawTime.startsWith('0001-01-01')){
+  const normalized=/Z$|[+-]\d{2}:\d{2}$/.test(rawTime)?rawTime:rawTime.replace(' ','T')+'+08:00';
+  const parsed=new Date(normalized);
+  if(!Number.isNaN(parsed.getTime()))drawTime=parsed.toISOString();
+ }
+ if(!drawTime)drawTime=scheduledOfficialDrawTime(issue,drawDate);
+ return {issue,draw_date:drawDate,draw_time:drawTime,numbers,super_number:superNumber,source:'taiwan_lottery'};
+}
+async function fetchOfficialJson(url){
+ const response=await fetch(url,{mode:'cors',cache:'no-store'});
+ if(!response.ok)throw new Error('官方 API HTTP '+response.status);
+ const payload=await response.json();
+ if(String(payload.rtCode)!=='0')throw new Error('官方 API rtCode '+String(payload.rtCode));
+ return payload.content||{};
+}
+async function fetchOfficialHistoryPage(drawDate,pageNum,pageSize){
+ const url=new URL(OFFICIAL_API_BASE+'BingoResult');
+ url.searchParams.set('openDate',drawDate);url.searchParams.set('pageNum',String(pageNum));url.searchParams.set('pageSize',String(pageSize));
+ const content=await fetchOfficialJson(url.toString());
+ return {totalSize:Number(content.totalSize)||0,rows:Array.isArray(content.bingoQueryResult)?content.bingoQueryResult:[]};
+}
+async function getOfficialHistory(drawDate){
+ if(officialHistoryCache.has(drawDate))return officialHistoryCache.get(drawDate);
+ if(officialHistoryInFlight.has(drawDate))return officialHistoryInFlight.get(drawDate);
+ const task=(async()=>{
+  const pageSize=100,first=await fetchOfficialHistoryPage(drawDate,1,pageSize);
+  const pages=Math.max(1,Math.ceil(first.totalSize/pageSize));
+  const rest=pages>1?await Promise.all(Array.from({length:pages-1},(_,i)=>fetchOfficialHistoryPage(drawDate,i+2,pageSize))):[];
+  const rawRows=[...first.rows,...rest.flatMap(page=>page.rows)];
+  const officialRows=rawRows.map(row=>normalizeOfficialDraw(row,drawDate)).filter(Boolean);
+  officialHistoryCache.set(drawDate,officialRows);
+  return officialRows;
+ })();
+ officialHistoryInFlight.set(drawDate,task);
+ try{return await task}catch(error){officialHistoryInFlight.delete(drawDate);throw error}finally{officialHistoryInFlight.delete(drawDate)}
+}
+async function fetchOfficialLatest(drawDate){
+ const content=await fetchOfficialJson(OFFICIAL_API_BASE+'LatestBingoResult');
+ const row=content.lotteryBingoLatestPost;
+ if(!row)return null;
+ const rowDate=String(row.dDate||'').slice(0,10);
+ if(rowDate!==drawDate)return null;
+ return normalizeOfficialDraw(row,drawDate);
+}
+
 async function load(){
  if(load.inFlight){load.pending=true;return;}
  load.inFlight=true;
  if(!body.children.length)document.getElementById('msg').textContent='載入中…';
  try{
   const requestedDate=dateEl.value;
-  const headers={};
-  if(load.etagDate===requestedDate&&load.etag)headers['If-None-Match']=load.etag;
-  const r=await fetch('/api/distribution?compact=true&include_backup=true&date='+encodeURIComponent(requestedDate),{cache:'no-store',headers});
+  let payload=load.serverDate===requestedDate?load.serverPayload:null;
+  let serverError=null;
+  try{
+   const headers={};
+   if(load.etagDate===requestedDate&&load.etag)headers['If-None-Match']=load.etag;
+   const response=await fetch('/api/distribution?compact=true&include_backup=true&date='+encodeURIComponent(requestedDate),{cache:'no-store',headers});
+   if(dateEl.value!==requestedDate)return;
+   if(response.status!==304){
+    if(!response.ok)throw new Error('HTTP '+response.status);
+    payload=await response.json();load.serverPayload=payload;load.serverDate=requestedDate;
+    load.etag=response.headers.get('ETag');load.etagDate=requestedDate;
+   }
+  }catch(error){serverError=error}
+  let rows=Array.isArray(payload?.draws)?payload.draws.slice():[];
+  let officialRows=[],officialError=null;
+  try{officialRows=await getOfficialHistory(requestedDate)}catch(error){officialError=error}
+  if(requestedDate===localDate()){
+   try{
+    const latest=await fetchOfficialLatest(requestedDate);
+    if(latest){
+     const byIssue=new Map(officialRows.map(draw=>[String(draw.issue),draw]));
+     byIssue.set(String(latest.issue),latest);officialRows=[...byIssue.values()];
+    }
+   }catch(error){officialError=error}
+  }
   if(dateEl.value!==requestedDate)return;
-  if(r.status===304){document.getElementById('msg').textContent=body.children.length?'':'當日尚無資料';return}
-  if(!r.ok)throw new Error('HTTP '+r.status);
-  const p=await r.json(),rows=p.draws||[];
-  if(dateEl.value!==requestedDate)return;
-  load.etag=r.headers.get('ETag');load.etagDate=requestedDate;
-  document.getElementById('backupSource').textContent=p.backup_count?'奧索備援 '+p.backup_count+' 期':'';
-  document.getElementById('msg').textContent=rows.length?'':'當日尚無資料';
-  const signature=JSON.stringify(rows.map(d=>[d.issue,d.numbers,d.super_number,d.draw_time]));
-  if(load.lastSignature===signature && load.lastDate===dateEl.value)return;
-  load.lastSignature=signature;load.lastDate=dateEl.value;
+  const merged=new Map(rows.map(draw=>[String(draw.issue),draw]));
+  officialRows.forEach(draw=>{
+   const key=String(draw.issue),previous=merged.get(key);
+   merged.set(key,{...previous,...draw,draw_time:draw.draw_time||previous?.draw_time||null,source:'taiwan_lottery'});
+  });
+  rows=[...merged.values()].sort((a,b)=>Number(b.issue)-Number(a.issue));
+  const officialCount=rows.filter(draw=>draw.source==='taiwan_lottery').length;
+  const fallbackCount=Math.max(0,rows.length-officialCount);
+  document.getElementById('officialSource').textContent=officialCount?'台彩官方直連 '+officialCount+' 期':'';
+  document.getElementById('backupSource').textContent=fallbackCount?((payload?.backup_count?'Auzo':'後端')+' 備援 '+fallbackCount+' 期'):'';
+  document.getElementById('msg').textContent=officialError&&officialCount?'台彩即時輪詢暫時失敗，顯示已載入資料':(!rows.length?(serverError||officialError?'目前無法載入開獎資料':'當日尚無資料'):'');
+  const signature=JSON.stringify(rows.map(d=>[d.issue,d.numbers,d.super_number,d.draw_time,d.source]));
+  if(load.lastSignature===signature&&load.lastDate===requestedDate)return;
+  load.lastSignature=signature;load.lastDate=requestedDate;
   renderSixDraws(rows);
   const existing=new Map(Array.from(body.children,tr=>[tr.dataset.issue,tr]));
   const desired=[];
   rows.forEach((d,i)=>{
-   const key=String(d.issue), rowSignature=JSON.stringify([d.issue,d.numbers,d.super_number,d.draw_time]);
+   const key=String(d.issue),rowSignature=JSON.stringify([d.issue,d.numbers,d.super_number,d.draw_time]);
    let tr=existing.get(key);
-   if(tr&&tr.dataset.signature===rowSignature){tr.classList.toggle('latest',i===0);desired.push(tr);return}
-   tr=document.createElement('tr');tr.dataset.issue=key;tr.dataset.signature=rowSignature;
+   if(tr&&tr.dataset.signature===rowSignature){
+    tr.classList.toggle('latest',i===0);tr.dataset.source=d.source||'backup';
+    tr.title=d.source==='taiwan_lottery'?'資料來源：台灣彩券官方 API':'資料來源：後端備援';
+    desired.push(tr);return
+   }
+   tr=document.createElement('tr');tr.dataset.issue=key;tr.dataset.signature=rowSignature;tr.dataset.source=d.source||'backup';
+   tr.title=d.source==='taiwan_lottery'?'資料來源：台灣彩券官方 API':'資料來源：後端備援';
    if(i===0)tr.className='latest';
    const nums=new Set((d.numbers||[]).map(Number)),sup=Number(d.super_number);
    const values=[...nums],bigCount=values.filter(n=>n>=41).length,smallCount=values.filter(n=>n<=40).length,oddCount=values.filter(n=>n%2===1).length,evenCount=values.length-oddCount;
@@ -128,19 +224,18 @@ async function load(){
    for(let n=1;n<=80;n++){const td=document.createElement('td');td.className='ball';if(nums.has(n)){td.classList.add('hit');td.textContent=pad(n);if(n===sup)td.classList.add('super')}tr.appendChild(td)}
    desired.push(tr)
   });
-  // Move only rows whose positions changed. Keep the other ~200 rows attached
-  // so Safari does not lay out and repaint the entire table every five minutes.
   desired.forEach((tr,i)=>{if(body.children[i]!==tr)body.insertBefore(tr,body.children[i]||null)});
   const wanted=new Set(desired);
   Array.from(body.children).forEach(tr=>{if(!wanted.has(tr))tr.remove()});
   restoreAnnotations();resizeAnnotation();redrawAnnotation();scheduleIsland();
-  document.getElementById('day').textContent=dateEl.value+(dateEl.value===localDate()?'（今天）':'');
+  document.getElementById('day').textContent=requestedDate+(requestedDate===localDate()?'（今天）':'');
   document.getElementById('count').textContent=rows.length;
   document.getElementById('latest').textContent=rows[0]?(rows[0].issue+'（'+cleanTime(rows[0].draw_time)+'）'):'—';
-  const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time)):'07:05';document.getElementById('next').textContent=(dateEl.value===localDate()&&nt)?'下一期：'+nt:'';
-  document.getElementById('msg').textContent=rows.length?'':'當日尚無資料';
- }catch(e){document.getElementById('msg').innerHTML='<span class="error">載入失敗：'+e.message+'</span>'}
- finally{load.inFlight=false;if(load.pending){load.pending=false;load()}}
+  const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time)):'07:05';
+  document.getElementById('next').textContent=(requestedDate===localDate()&&nt)?'下一期：'+nt:'';
+ }catch(error){
+  document.getElementById('msg').innerHTML='<span class="error">載入失敗：'+String(error.message||error).replace(/[<&]/g,'')+'</span>'
+ }finally{load.inFlight=false;if(load.pending){load.pending=false;load()}}
 }
 dateEl.addEventListener('change',load);document.getElementById('reload').onclick=load;document.getElementById('today').onclick=()=>{dateEl.value=localDate();load()};load();
 let drawStream=null,lastDrawStreamActivity=0;
