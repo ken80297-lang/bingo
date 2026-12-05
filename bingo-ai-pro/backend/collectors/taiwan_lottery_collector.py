@@ -148,7 +148,12 @@ def fetch_official_bingo_results(
     try:
         # Realtime collection uses the official latest endpoint; date-range
         # lookups keep using BingoResult for history/backfill.
-        latest_endpoint = fresh and page_num == 1 and page_size == 1
+        latest_endpoint = (
+            fresh
+            and page_num == 1
+            and page_size == 1
+            and query_date == datetime.now(TAIPEI_TZ).date().isoformat()
+        )
         params = (
             {"_": str(time.time_ns())}
             if latest_endpoint
