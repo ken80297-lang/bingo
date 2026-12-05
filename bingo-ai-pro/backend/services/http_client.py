@@ -228,7 +228,23 @@ def safe_get_json(
         return _error("timeout", str(exc), start)
     except HTTPError as exc:
         _record_ssl_verified_success(url)
-        return _error("http", str(exc), start, retryable=False)
+        response = exc.response
+        details = {}
+        if response is not None:
+            headers = response.headers
+            details = {
+                "status_code": response.status_code,
+                "server": headers.get("server"),
+                "via": headers.get("via"),
+                "content_type": headers.get("content-type"),
+                "edge_request_id": headers.get("cf-ray") or headers.get("x-amz-cf-id"),
+                "body_excerpt": " ".join((response.text or "").split())[:240],
+            }
+        message = f"{exc}; response_details={details}" if details else str(exc)
+        result = _error("http", message, start, retryable=False)
+        if response is not None:
+            result["status_code"] = response.status_code
+        return result
     except ValueError as exc:
         _record_ssl_verified_success(url)
         return _error("parse", str(exc), start, retryable=False)
