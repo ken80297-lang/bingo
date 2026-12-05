@@ -169,8 +169,8 @@ def fetch_official_bingo_results(
             params["_"] = str(time.time_ns())
         headers = {
             "Accept": "application/json, text/plain, */*",
-            "Origin": "https://www.taiwanlottery.com",
-            "Referer": "https://www.taiwanlottery.com/lotto/result/bingo_bingo",
+            "Origin": "https://apislb.taiwanlottery.com",
+            "Referer": "https://apislb.taiwanlottery.com/lotto/result/bingo_bingo",
             "User-Agent": (
                 "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
                 "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126 Safari/537.36"
