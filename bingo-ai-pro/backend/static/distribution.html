@@ -49,14 +49,35 @@ const dateEl=document.getElementById('date'),body=document.getElementById('body'
 for(let n=1;n<=80;n++){const th=document.createElement('th');th.textContent=pad(n);head.appendChild(th)}
 dateEl.value=localDate();
 function nextTime(t){if(!t||t==='23:55')return '';const m=t.match(/(\d{1,2}):(\d{2})/);if(!m)return '';let x=+m[1]*60 + +m[2]+5;return pad(Math.floor(x/60)%24)+':'+pad(x%60)}
-function cleanTime(v){
+function taipeiTimeParts(date){
+ return new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(date);
+}
+function taipeiTimeString(date){
+ const parts=taipeiTimeParts(date),hour=Number(parts.find(p=>p.type==='hour')?.value),minute=Number(parts.find(p=>p.type==='minute')?.value);
+ return pad(hour)+':'+pad(minute);
+}
+function cleanTime(v,issue,drawDate){
  const s=String(v||'');
  const iso=s.match(/T(\d{2}):(\d{2})/);
- if(iso){const mins=(+iso[1]*60 + +iso[2] + 480)%(24*60);return pad(Math.floor(mins/60))+':'+pad(mins%60)}
- const m=s.match(/(\d{1,2}):(\d{2})/);return m?pad(+m[1])+':'+m[2]:'—'
+ if(iso){
+  if(/Z$|[+-]\d{2}:\d{2}$/.test(s)){
+   const parsed=new Date(s);
+   if(!Number.isNaN(parsed.getTime()))return taipeiTimeString(parsed);
+  }
+  const mins=(+iso[1]*60 + +iso[2] + 480)%(24*60);return pad(Math.floor(mins/60))+':'+pad(mins%60)
+ }
+ const m=s.match(/^(\d{1,2}):(\d{2})$/);
+ if(!m)return '—';
+ const hour=+m[1],minute=+m[2],reported=(hour*60+minute)%(24*60);
+ const scheduled=scheduledOfficialDrawTime(issue,drawDate);
+ if(scheduled){
+  const expectedParts=taipeiTimeParts(new Date(scheduled)),expected=Number(expectedParts.find(p=>p.type==='hour')?.value)*60+Number(expectedParts.find(p=>p.type==='minute')?.value);
+  if((reported+480)%(24*60)===expected)return pad(Math.floor(expected/60))+':'+pad(expected%60);
+ }
+ return pad(hour)+':'+pad(minute)
 }
 
-function renderSixDraws(rows){
+function renderSixDraws(rows,drawDate){
  const host=document.getElementById('sixDraws');
  const ordered=rows.slice().sort((a,b)=>Number(b.issue)-Number(a.issue));
  const sets=ordered.map(d=>new Set((d.numbers||[]).map(Number)));
@@ -65,7 +86,7 @@ function renderSixDraws(rows){
   const card=document.createElement('article');card.className='six-card';
   const header=document.createElement('div');header.className='six-header';
   const issue=document.createElement('span');issue.textContent=String(d.issue)+'期';
-  const time=document.createElement('span');time.className='six-time';time.textContent=cleanTime(d.draw_time);
+  const time=document.createElement('span');time.className='six-time';time.textContent=cleanTime(d.draw_time,d.issue,drawDate);
   const nums=sets[index],values=Array.from(nums),big=values.filter(n=>n>=41).length,odd=values.filter(n=>n%2===1).length;
   const flags=document.createElement('span');flags.className='six-flags';
   const size=document.createElement('span');size.className='six-flag'+(big>=13?' big':values.length-big>=13?' small':'');size.textContent=big>=13?'大':values.length-big>=13?'小':'－';
@@ -221,7 +242,7 @@ async function load(){
   const signature=JSON.stringify(rows.map(d=>[d.issue,d.numbers,d.super_number,d.draw_time,d.source]));
   if(load.lastSignature===signature&&load.lastDate===requestedDate)return;
   load.lastSignature=signature;load.lastDate=requestedDate;
-  renderSixDraws(rows);
+  renderSixDraws(rows,requestedDate);
   const existing=new Map(Array.from(body.children,tr=>[tr.dataset.issue,tr]));
   const desired=[];
   rows.forEach((d,i)=>{
@@ -239,7 +260,7 @@ async function load(){
    const values=[...nums],bigCount=values.filter(n=>n>=41).length,smallCount=values.filter(n=>n<=40).length,oddCount=values.filter(n=>n%2===1).length,evenCount=values.length-oddCount;
    const sizeClass=bigCount>=13?' size-big':smallCount>=13?' size-small':'';
    const oddEven=oddCount>=13?'單':evenCount>=13?'雙':'－';
-   tr.innerHTML='<td class="issue'+sizeClass+'">'+d.issue+'</td><td class="time">'+cleanTime(d.draw_time)+'</td><td class="odd-even">'+oddEven+'</td>';
+   tr.innerHTML='<td class="issue'+sizeClass+'">'+d.issue+'</td><td class="time">'+cleanTime(d.draw_time,d.issue,requestedDate)+'</td><td class="odd-even">'+oddEven+'</td>';
    for(let n=1;n<=80;n++){const td=document.createElement('td');td.className='ball';if(nums.has(n)){td.classList.add('hit');td.textContent=pad(n);if(n===sup)td.classList.add('super')}tr.appendChild(td)}
    desired.push(tr)
   });
@@ -249,8 +270,8 @@ async function load(){
   restoreAnnotations();resizeAnnotation();redrawAnnotation();scheduleIsland();
   document.getElementById('day').textContent=requestedDate+(requestedDate===localDate()?'（今天）':'');
   document.getElementById('count').textContent=rows.length;
-  document.getElementById('latest').textContent=rows[0]?(rows[0].issue+'（'+cleanTime(rows[0].draw_time)+'）'):'—';
-  const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time)):'07:05';
+  document.getElementById('latest').textContent=rows[0]?(rows[0].issue+'（'+cleanTime(rows[0].draw_time,rows[0].issue,requestedDate)+'）'):'—';
+  const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time,rows[0].issue,requestedDate)):'07:05';
   document.getElementById('next').textContent=(requestedDate===localDate()&&nt)?'下一期：'+nt:'';
  }catch(error){
   document.getElementById('msg').innerHTML='<span class="error">載入失敗：'+String(error.message||error).replace(/[<&]/g,'')+'</span>'
