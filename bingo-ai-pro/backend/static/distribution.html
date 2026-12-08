@@ -41,7 +41,7 @@ html.annotation-drawing #annotationHost,html.annotation-drawing #annotationHost 
 </div>
 <section id="sixDraws" class="six-draws" aria-label="最近六期開獎數字陣列"></section>
 <div class="table-wrap" id="annotationHost"><svg id="annotationLayer" class="annotation-layer" xmlns="http://www.w3.org/2000/svg" aria-label="個人標記畫板" width="1" height="1"><rect width="100%" height="100%" fill="transparent" pointer-events="all"/><g id="annotationPaths" pointer-events="none"></g></svg><table id="grid"><colgroup><col style="width:92px"><col style="width:54px"><col style="width:42px"><col span="80" style="width:24px"></colgroup><thead><tr id="head"><th class="issue head-issue">期號</th><th class="time head-time">時間</th><th class="odd-even head-odd-even">單雙</th></tr></thead><tbody id="body"></tbody></table></div>
-<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="databaseSource" role="status"></span><span id="backupSource"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
+<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="databaseSource" role="status"></span><span id="backupSource"></span><span id="mqttStatus" role="status"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
 </main>
 <script>
 const pad=n=>String(n).padStart(2,'0'); const localDate=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
@@ -239,6 +239,12 @@ async function load(){
   document.getElementById('officialSource').textContent=officialCount?'台彩官方直連 '+officialCount+' 期':'';
   document.getElementById('backupSource').textContent=fallbackCount?((payload?.backup_count?'Auzo':'後端')+' 備援 '+fallbackCount+' 期'):'';
   document.getElementById('msg').textContent=officialError&&officialCount?'台彩即時輪詢暫時失敗，顯示已載入資料':(!rows.length?(serverError||officialError?'目前無法載入開獎資料':'當日尚無資料'):'');
+  if(mqttTestPending){
+   const elapsed=((Date.now()-mqttTestPending.receivedAt)/1000).toFixed(2),latestIssue=rows[0]?String(rows[0].issue):'';
+   const confirmed=!!(mqttTestPending.issue&&latestIssue&&Number(latestIssue)>=Number(mqttTestPending.issue)&&officialRows.some(d=>String(d.issue)===latestIssue));
+   setMqttStatus('MQTT 通知 '+(mqttTestPending.issue?mqttTestPending.issue+' 期':'已收到')+'；官方最新 '+(latestIssue||'—')+'；核對 '+elapsed+' 秒'+(confirmed?'（已同步）':'（尚未確認）'));
+   if(confirmed||Date.now()-mqttTestPending.receivedAt>60000)mqttTestPending=null;
+  }
   const signature=JSON.stringify(rows.map(d=>[d.issue,d.numbers,d.super_number,d.draw_time,d.source]));
   if(load.lastSignature===signature&&load.lastDate===requestedDate)return;
   load.lastSignature=signature;load.lastDate=requestedDate;
@@ -287,11 +293,56 @@ function connectDrawStream(){
  drawStream.onerror=()=>{lastDrawStreamActivity=0};
 }
 connectDrawStream();
+// Optional Kuaishou MQTT notification test. MQTT is only a wake-up signal;
+// the existing official API fetch remains authoritative for draw numbers.
+const mqttTestEnabled=new URLSearchParams(location.search).get('mqtt')==='1';
+let mqttTestClient=null,mqttTestScriptPromise=null,mqttTestPending=null,mqttTestLastMessage='',mqttTestLastRefresh=0;
+const mqttStatus=document.getElementById('mqttStatus');
+function setMqttStatus(text){if(mqttStatus)mqttStatus.textContent=text}
+function loadMqttTestLibrary(){
+ if(window.mqtt)return Promise.resolve();
+ if(mqttTestScriptPromise)return mqttTestScriptPromise;
+ mqttTestScriptPromise=new Promise((resolve,reject)=>{
+  const script=document.createElement('script');script.src='https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js';script.async=true;
+  script.onload=()=>window.mqtt?resolve():reject(new Error('MQTT 函式庫載入失敗'));
+  script.onerror=()=>reject(new Error('MQTT 函式庫下載失敗'));document.head.appendChild(script);
+ });
+ return mqttTestScriptPromise;
+}
+async function connectMqttTest(){
+ if(!mqttTestEnabled||document.hidden||mqttTestClient)return;
+ setMqttStatus('MQTT 測速測試：連線中…');
+ try{
+  await loadMqttTestLibrary();
+  if(document.hidden||mqttTestClient)return;
+  const clientId='bingo_ai_pro_'+Math.random().toString(16).slice(2);
+  const client=window.mqtt.connect('wss://bingo2.kuaishou1688.com/mqtt',{clientId,clean:true,connectTimeout:10000,reconnectPeriod:5000,keepalive:30});
+  mqttTestClient=client;
+  client.on('connect',()=>{
+   setMqttStatus('MQTT 測速測試：已連線，等候快手開獎通知');
+   client.subscribe('bingo/data_update',{qos:0},error=>{if(error)setMqttStatus('MQTT 訂閱失敗；原輪詢仍運作')});
+  });
+  client.on('reconnect',()=>setMqttStatus('MQTT 測速測試：重新連線中；原輪詢仍運作'));
+  client.on('error',()=>setMqttStatus('MQTT 連線錯誤；原輪詢仍運作'));
+  client.on('message',(topic,payload)=>{
+   if(topic!=='bingo/data_update')return;
+   const raw=payload.toString(),now=Date.now();let issue='';
+   try{const item=JSON.parse(raw);issue=String(item.issue||item.drawTerm||item.term||item.period||item.latest_issue||'')}catch(_){}
+   const signature=issue||raw;
+   if(signature===mqttTestLastMessage)return;
+   mqttTestLastMessage=signature;mqttTestPending={issue,receivedAt:now};
+   setMqttStatus('MQTT 通知 '+(issue?issue+' 期':'已收到')+'；正在向台彩官方核對');
+   if(now-mqttTestLastRefresh>=2000){mqttTestLastRefresh=now;load()}
+  });
+ }catch(error){setMqttStatus('MQTT 測速測試無法連線；原輪詢仍運作');console.warn('MQTT notification test unavailable',error)}
+}
+function stopMqttTest(){if(mqttTestClient){mqttTestClient.end(true);mqttTestClient=null}}
+if(mqttTestEnabled)connectMqttTest();
 // Five-second fallback while disconnected; periodic reconciliation also covers
 // writes from another process and reconnect races without downloading all day repeatedly.
 setInterval(()=>{if(!document.hidden&&dateEl.value===localDate()&&(!drawStream||drawStream.readyState!==1||Date.now()-lastDrawStreamActivity>=15000)){load();if(drawStream&&drawStream.readyState===1)lastDrawStreamActivity=Date.now()}},5000);
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(drawStream)drawStream.close();drawStream=null}else{load();connectDrawStream()}});
-window.addEventListener('pagehide',()=>{if(drawStream)drawStream.close();drawStream=null});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(drawStream)drawStream.close();drawStream=null;stopMqttTest()}else{load();connectDrawStream();connectMqttTest()}});
+window.addEventListener('pagehide',()=>{if(drawStream)drawStream.close();drawStream=null;stopMqttTest()});
 window.addEventListener('pageshow',connectDrawStream);
 function tickClock(){document.getElementById('liveClock').textContent=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date())}tickClock();setInterval(tickClock,1000);
 // Diagnostic mode: keep the island visible but stop repositioning it on every
