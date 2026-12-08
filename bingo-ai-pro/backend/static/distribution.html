@@ -327,7 +327,7 @@ async function connectMqttTest(){
   client.on('message',(topic,payload)=>{
    if(topic!=='bingo/data_update')return;
    const raw=payload.toString(),now=Date.now();let issue='';
-   try{const item=JSON.parse(raw);issue=String(item.issue||item.drawTerm||item.term||item.period||item.latest_issue||item.data?.issue||item.data?.drawTerm||'')}catch(_){}if(!issue){const match=raw.match(/\\b\\d{9}\\b/);if(match)issue=match[0]}
+   try{const item=JSON.parse(raw);issue=String(item.issue||item.drawTerm||item.term||item.period||item.latest_issue||item.data?.issue||item.data?.drawTerm||'')}catch(_){}if(!issue){const match=raw.match(/[0-9]{9}/);if(match)issue=match[0]}
    const signature=issue||raw;
    if(signature===mqttTestLastMessage)return;
    mqttTestLastMessage=signature;mqttTestPending={issue,receivedAt:now};
