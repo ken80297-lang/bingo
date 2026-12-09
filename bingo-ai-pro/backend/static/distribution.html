@@ -67,7 +67,7 @@ function cleanTime(v,issue,drawDate){
   const mins=(+iso[1]*60 + +iso[2] + 480)%(24*60);return pad(Math.floor(mins/60))+':'+pad(mins%60)
  }
  const m=s.match(/^(\d{1,2}):(\d{2})$/);
- if(!m)return '—';
+ if(!m){const scheduled=scheduledOfficialDrawTime(issue,drawDate);return scheduled?taipeiTimeString(new Date(scheduled)):'—'}
  const hour=+m[1],minute=+m[2],reported=(hour*60+minute)%(24*60);
  const scheduled=scheduledOfficialDrawTime(issue,drawDate);
  if(scheduled){
