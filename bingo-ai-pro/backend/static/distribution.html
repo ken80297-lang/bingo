@@ -44,7 +44,7 @@ html.annotation-drawing #annotationHost,html.annotation-drawing #annotationHost 
 <div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="databaseSource" role="status"></span><span id="backupSource"></span><span id="mqttStatus" role="status"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
 </main>
 <script>
-const pad=n=>String(n).padStart(2,'0'); const localDate=()=>{const d=new Date();return d.getFullYear()+'-'+pad(d.getMonth()+1)+'-'+pad(d.getDate())};
+const pad=n=>String(n).padStart(2,'0'); const localDate=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
 const dateEl=document.getElementById('date'),body=document.getElementById('body'),head=document.getElementById('head');
 for(let n=1;n<=80;n++){const th=document.createElement('th');th.textContent=pad(n);head.appendChild(th)}
 dateEl.value=localDate();
@@ -130,7 +130,7 @@ function normalizeOfficialDraw(row,drawDate){
  const issue=String(row.drawTerm||'').trim();
  const numbers=[...new Set((row.bigShowOrder||[]).map(Number).filter(n=>Number.isInteger(n)&&n>=1&&n<=80))];
  const superNumber=Number(row.bullEyeTop??row.prizeNum?.bullEye??row.bullEye);
- if(!issue||numbers.length!==20||!Number.isInteger(superNumber)||superNumber<1||superNumber>80)return null;
+ if(!issue||numbers.length!==20||!numbers.every(Number.isInteger)||!numbers.includes(superNumber)||!Number.isInteger(superNumber)||superNumber<1||superNumber>80)return null;
  let drawTime=null;
  const rawTime=String(row.dDate||'');
  if(rawTime&&!rawTime.startsWith('0001-01-01')){
@@ -142,9 +142,13 @@ function normalizeOfficialDraw(row,drawDate){
  return {issue,draw_date:drawDate,draw_time:drawTime,numbers,super_number:superNumber,source:'taiwan_lottery'};
 }
 async function fetchOfficialJson(url){
- const response=await fetch(url,{mode:'cors',cache:'no-store'});
- if(!response.ok)throw new Error('官方 API HTTP '+response.status);
- const payload=await response.json();
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),9000);
+ let payload;
+ try{
+  const response=await fetch(url,{mode:'cors',cache:'no-store',signal:controller.signal});
+  if(!response.ok)throw Object.assign(new Error('官方 API HTTP '+response.status),{status:response.status});
+  payload=await response.json();
+ }finally{clearTimeout(timeout)}
  if(String(payload.rtCode)!=='0')throw new Error('官方 API rtCode '+String(payload.rtCode));
  return payload.content||{};
 }
@@ -170,7 +174,7 @@ async function getOfficialHistory(drawDate){
  try{return await task}catch(error){officialHistoryInFlight.delete(drawDate);throw error}finally{officialHistoryInFlight.delete(drawDate)}
 }
 async function syncOfficialDraws(drawDate,draws){
- if(officialSyncInFlight)return officialSyncInFlight;
+ while(officialSyncInFlight){try{await officialSyncInFlight}catch(_){/* retry unsaved rows */}}
  const candidates=(draws||[]).filter(d=>String(d.issue||'').trim()&&Array.isArray(d.numbers)&&d.numbers.length===20);
  const changed=candidates.filter(d=>{
   const key=drawDate+':'+String(d.issue),signature=JSON.stringify([d.draw_time||null,d.numbers,d.super_number??null]);
@@ -195,6 +199,59 @@ async function fetchOfficialLatest(drawDate){
  return normalizeOfficialDraw(row,drawDate);
 }
 
+// The latest-result clock is independent of SSE, backend reads and history paging.
+const detectedDays=new Map();
+let detectorBusy=false,nextCheck=0,blockedUntil=0,detectorTimer;
+function currentDrawSlot(day,now){
+ const first=Date.parse(day+'T07:05:00+08:00');
+ const index=Math.floor((now-first)/300000);
+ return index>=0&&index<203?first+index*300000:null;
+}
+function matchesSlot(row,day,slot){
+ return row&&Date.parse(row.draw_time)===slot&&Date.parse(scheduledOfficialDrawTime(row.issue,day))===slot&&
+   row.numbers.includes(row.super_number)&&row.numbers.every(Number.isInteger);
+}
+function saveOfficialRows(day,rows){
+ syncOfficialDraws(day,rows).catch(error=>{
+  if(dateEl.value===day)document.getElementById('databaseSource').textContent='資料庫回存失敗';
+  console.warn('official browser database sync failed',error);
+ });
+}
+function armDetector(ms){
+ clearTimeout(detectorTimer);
+ detectorTimer=setTimeout(()=>detectLatest(),Math.max(100,ms));
+}
+async function detectLatest(manual=false){
+ clearTimeout(detectorTimer);
+ const day=dateEl.value,now=Date.now();
+ if(document.hidden||day!==localDate()||detectorBusy)return;
+ const slot=currentDrawSlot(day,now);
+ if(slot===null){armDetector(30000);return}
+ const due=slot+40000,end=slot+300000;
+ const found=(detectedDays.get(day)||[]).some(row=>matchesSlot(row,day,slot))||
+  (officialHistoryCache.get(day)||[]).some(row=>matchesSlot(row,day,slot));
+ if(found&&!manual){armDetector(end+40000-now);return}
+ const earliest=Math.max(blockedUntil,manual?0:Math.max(due,nextCheck));
+ if(now<earliest){armDetector(earliest-now);return}
+ detectorBusy=true;
+ nextCheck=now+10000;
+ try{
+  const row=await fetchOfficialLatest(day);
+  if(document.hidden||dateEl.value!==day||day!==localDate()||!matchesSlot(row,day,slot))return;
+  const byIssue=new Map((detectedDays.get(day)||[]).map(d=>[d.issue,d]));
+  byIssue.set(row.issue,row);
+  detectedDays.set(day,[...byIssue.values()]);
+  saveOfficialRows(day,[row]);
+  if(load.lastDate===day)paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
+ }catch(error){
+  if(error.status===403||error.status===429)blockedUntil=Math.max(end,Date.now()+60000);
+  console.warn('Official latest check failed',error);
+ }finally{
+  detectorBusy=false;
+  armDetector(Math.max(100,nextCheck-Date.now()));
+ }
+}
+
 async function load(){
  if(load.inFlight){load.pending=true;return;}
  load.inFlight=true;
@@ -214,20 +271,20 @@ async function load(){
     load.etag=response.headers.get('ETag');load.etagDate=requestedDate;
    }
   }catch(error){serverError=error}
-  let rows=Array.isArray(payload?.draws)?payload.draws.slice():[];
-  let officialRows=[],officialError=null;
-  try{officialRows=await getOfficialHistory(requestedDate)}catch(error){officialError=error}
-  if(requestedDate===localDate()){
-   try{
-    const latest=await fetchOfficialLatest(requestedDate);
-    if(latest){
-     const byIssue=new Map(officialRows.map(draw=>[String(draw.issue),draw]));
-     byIssue.set(String(latest.issue),latest);officialRows=[...byIssue.values()];
-    }
-   }catch(error){officialError=error}
-  }
+  let officialError=null;
+  try{await getOfficialHistory(requestedDate)}catch(error){officialError=error}
   if(dateEl.value!==requestedDate)return;
-  if(officialRows.length)syncOfficialDraws(requestedDate,officialRows).catch(error=>{document.getElementById('databaseSource').textContent='資料庫回存失敗';console.warn('official browser database sync failed',error)});
+  paintBoard(requestedDate,payload,serverError,officialError);
+ }catch(error){
+  document.getElementById('msg').innerHTML='<span class="error">載入失敗：'+String(error.message||error).replace(/[<&]/g,'')+'</span>'
+ }finally{load.inFlight=false;if(load.pending){load.pending=false;load()}}
+}
+function paintBoard(requestedDate,payload,serverError,officialError,saveRows=true){
+  let rows=Array.isArray(payload?.draws)?payload.draws.slice():[];
+  const byIssue=new Map((officialHistoryCache.get(requestedDate)||[]).map(d=>[String(d.issue),d]));
+  for(const d of detectedDays.get(requestedDate)||[])byIssue.set(String(d.issue),d);
+  const officialRows=[...byIssue.values()];
+  if(saveRows&&officialRows.length)saveOfficialRows(requestedDate,officialRows);
   const merged=new Map(rows.map(draw=>[String(draw.issue),draw]));
   officialRows.forEach(draw=>{
    const key=String(draw.issue),previous=merged.get(key);
@@ -279,11 +336,12 @@ async function load(){
   document.getElementById('latest').textContent=rows[0]?(rows[0].issue+'（'+cleanTime(rows[0].draw_time,rows[0].issue,requestedDate)+'）'):'—';
   const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time,rows[0].issue,requestedDate)):'07:05';
   document.getElementById('next').textContent=(requestedDate===localDate()&&nt)?'下一期：'+nt:'';
- }catch(error){
-  document.getElementById('msg').innerHTML='<span class="error">載入失敗：'+String(error.message||error).replace(/[<&]/g,'')+'</span>'
- }finally{load.inFlight=false;if(load.pending){load.pending=false;load()}}
 }
-dateEl.addEventListener('change',load);document.getElementById('reload').onclick=load;document.getElementById('today').onclick=()=>{dateEl.value=localDate();load()};load();
+dateEl.addEventListener('change',()=>{load();detectLatest()});
+document.getElementById('reload').onclick=()=>{load();detectLatest(true)};
+document.getElementById('today').onclick=()=>{dateEl.value=localDate();load();detectLatest()};
+document.addEventListener('visibilitychange',()=>detectLatest());
+load();detectLatest();
 let drawStream=null,lastDrawStreamActivity=0;
 function connectDrawStream(){
  if(drawStream||document.hidden||!window.EventSource)return;
