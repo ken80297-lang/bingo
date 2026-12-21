@@ -114,6 +114,11 @@ function renderSixDraws(rows,drawDate){
 
 const OFFICIAL_API_BASE='https://api.taiwanlottery.com/TLCAPIWeB/Lottery/';
 const officialHistoryCache=new Map(),officialHistoryInFlight=new Map();
+const savedByDay=new Map();
+function showSavedDay(day){
+ const saved=savedByDay.get(day);
+ document.getElementById('databaseSource').textContent=saved?'已回存資料庫 '+saved.size+' 期（最新 '+Math.max(...saved)+'）':'';
+}
 const officialSyncSignatures=new Map();let officialSyncInFlight=null;
 function scheduledOfficialDrawTime(issue,drawDate){
  const parts=String(drawDate||'').split('-').map(Number);
@@ -186,7 +191,10 @@ async function syncOfficialDraws(drawDate,draws){
   let result={};try{result=await response.json()}catch(_){}
   if(!response.ok||result.status!=='ok')throw new Error(result.detail?.message||result.detail||('HTTP '+response.status));
   changed.forEach(d=>officialSyncSignatures.set(drawDate+':'+String(d.issue),JSON.stringify([d.draw_time||null,d.numbers,d.super_number??null])));
-  document.getElementById('databaseSource').textContent='已回存資料庫 '+result.saved+' 期（最新 '+result.latest_issue+'）';
+  const saved=savedByDay.get(drawDate)||new Set();
+  changed.forEach(d=>saved.add(Number(d.issue)));
+  savedByDay.set(drawDate,saved);
+  if(dateEl.value===drawDate)showSavedDay(drawDate);
  })();
  try{await officialSyncInFlight}finally{officialSyncInFlight=null}
 }
@@ -337,9 +345,9 @@ function paintBoard(requestedDate,payload,serverError,officialError,saveRows=tru
   const nt=rows[0]?nextTime(cleanTime(rows[0].draw_time,rows[0].issue,requestedDate)):'07:05';
   document.getElementById('next').textContent=(requestedDate===localDate()&&nt)?'下一期：'+nt:'';
 }
-dateEl.addEventListener('change',()=>{load();detectLatest()});
+dateEl.addEventListener('change',()=>{showSavedDay(dateEl.value);load();detectLatest()});
 document.getElementById('reload').onclick=()=>{load();detectLatest(true)};
-document.getElementById('today').onclick=()=>{dateEl.value=localDate();load();detectLatest()};
+document.getElementById('today').onclick=()=>{dateEl.value=localDate();showSavedDay(dateEl.value);load();detectLatest()};
 document.addEventListener('visibilitychange',()=>detectLatest());
 load();detectLatest();
 let drawStream=null,lastDrawStreamActivity=0;
