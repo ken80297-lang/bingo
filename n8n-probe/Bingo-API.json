@@ -1,0 +1,90 @@
+{
+  "name": "台彩賓果｜方案 A 單次直連測試",
+  "active": false,
+  "nodes": [
+    {
+      "id": "26f36c42-5260-46df-a95a-1ac70c1c6ed0",
+      "name": "手動測試",
+      "type": "n8n-nodes-base.manualTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "parameters": {}
+    },
+    {
+      "id": "26f36c42-5260-46df-a95a-1ac70c1c6ed1",
+      "name": "台彩最新一期",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        310,
+        0
+      ],
+      "parameters": {
+        "method": "GET",
+        "url": "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/LatestBingoResult",
+        "options": {
+          "timeout": 15000,
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text",
+              "outputPropertyName": "body"
+            }
+          }
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": false
+    },
+    {
+      "id": "26f36c42-5260-46df-a95a-1ac70c1c6ed2",
+      "name": "核對獎號",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        620,
+        0
+      ],
+      "parameters": {
+        "jsCode": "const r=$input.first().json;\nconst http=Number(r.statusCode||0);\nconst result={http,server:r.headers?.server||null,checkedUTC:new Date().toISOString(),valid:false};\nfunction finish(message){return [{json:{...result,message}}]}\nif(http!==200)return finish(http===403?'台彩拒絕存取':http?'未取得正常回應':'連線或逾時錯誤');\nlet data;\ntry{data=typeof r.body==='string'?JSON.parse(r.body):r.body}catch{return finish('非 JSON 回應')}\nconst d=data?.content?.lotteryBingoLatestPost;\nif(String(data?.rtCode)!=='0'||!d||!/^\\d{9}$/.test(String(d.drawTerm)))return finish('缺少期號或 API 回傳錯誤');\nconst read=a=>Array.isArray(a)?a.map(n=>/^\\d{1,2}$/.test(String(n))?Number(n):NaN):[];\nconst nums=read(d.bigShowOrder), order=read(d.openShowOrder), superBall=Number(d.prizeNum?.bullEye);\nif(nums.length!==20||new Set(nums).size!==20||!nums.every(n=>n>=1&&n<=80)||order.length!==20||new Set(order).size!==20||!order.every(n=>nums.includes(n))||order[19]!==superBall)return finish('獎號、開出順序或超級獎號不符');\nconst time=String(d.dDate||'');\nconst stamp=Date.parse(/Z$|[+-]\\d\\d:\\d\\d$/.test(time)?time:time+'+08:00');\nif(!Number.isFinite(stamp)||stamp>Date.now())return finish('開獎時間異常');\nObject.assign(result,{valid:true,issue:String(d.drawTerm),drawTime:time,numbers:nums,openOrder:order,superBall,ageSeconds:Math.floor((Date.now()-stamp)/1000)});\nreturn finish('資料完整，請核對期號及時間。ageSeconds 為資料距今秒數');"
+      }
+    }
+  ],
+  "connections": {
+    "手動測試": {
+      "main": [
+        [
+          {
+            "node": "台彩最新一期",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "台彩最新一期": {
+      "main": [
+        [
+          {
+            "node": "核對獎號",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Asia/Taipei"
+  }
+}
