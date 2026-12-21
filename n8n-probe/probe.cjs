@@ -5,14 +5,29 @@ wf.id='BingoProbe122226';
 function run(args){
  return new Promise((resolve,reject)=>{
   let output='';
-  const child=spawn('n8n',args,{timeout:150000});
+  const child=spawn('n8n',args,{timeout:260000,env:{...process.env,N8N_LOG_LEVEL:'info',EXECUTIONS_DATA_SAVE_MANUAL_EXECUTIONS:'true',EXECUTIONS_DATA_SAVE_ON_SUCCESS:'all'}});
   child.stdout.on('data',d=>output+=d);
   child.stderr.on('data',d=>output+=d);
   child.on('error',reject);
   child.on('close',code=>{
     console.log('STEP',args[0],code);
     const clean=output.split('\n').filter(l=>!/cookie|token|password|encryption|secret|authorization/i.test(l)).join('\n');
-    console.log(clean.slice(-1600));
+    if(args[0]==='execute'){
+     console.log('OUTPUT',clean.split('\n').filter(l=>/http"|statusCode|台彩|HiNetCDN|FORBIDDEN|valid"|message"|error|httpStatus/i.test(l)).join('\n').slice(-1000));
+     try{
+      const {DatabaseSync}=require('node:sqlite');
+      const db=new DatabaseSync(require('node:os').homedir()+'/.n8n/database.sqlite',{readOnly:true});
+      const row=db.prepare('select data from execution_data order by rowid desc limit 1').get();
+      if(row){
+       const refs=JSON.parse(row.data);
+       for(const x of refs)if(x&&typeof x==='object'&&('http' in x||'statusCode' in x)){
+        const state={};
+        for(const k of ['http','statusCode','server','valid','message','issue'])if(k in x)state[k]=typeof x[k]==='string'?refs[x[k]]:x[k];
+        console.log('RESULT',JSON.stringify(state).slice(0,250));
+       }
+      }
+     }catch(e){console.log('READ',e.message.slice(0,120))}
+    }else console.log(clean.slice(-240));
     if(code===0)resolve();else reject(new Error('CLI failed'));
   });
  });
