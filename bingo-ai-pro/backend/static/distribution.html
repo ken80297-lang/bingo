@@ -229,20 +229,23 @@ function armDetector(ms){
  clearTimeout(detectorTimer);
  detectorTimer=setTimeout(()=>detectLatest(),Math.max(100,ms));
 }
-async function detectLatest(manual=false){
+function hasOfficialSlot(day,slot){
+ return [detectedDays,officialHistoryCache].some(cache=>(cache.get(day)||[]).some(row=>matchesSlot(row,day,slot)));
+}
+let queuedNotice=null;
+async function detectLatest(manual=false,noticeSlot=null){
  clearTimeout(detectorTimer);
  const day=dateEl.value,now=Date.now();
  if(document.hidden||day!==localDate()||detectorBusy)return;
  const slot=currentDrawSlot(day,now);
  if(slot===null){armDetector(30000);return}
  const due=slot+40000,end=slot+300000;
- const found=(detectedDays.get(day)||[]).some(row=>matchesSlot(row,day,slot))||
-  (officialHistoryCache.get(day)||[]).some(row=>matchesSlot(row,day,slot));
- if(found&&!manual){armDetector(end+40000-now);return}
- const earliest=Math.max(blockedUntil,manual?0:Math.max(due,nextCheck));
+ const notified=noticeSlot===slot;
+ if(hasOfficialSlot(day,slot)&&!manual){armDetector(end+40000-now);return}
+ const earliest=Math.max(blockedUntil,manual||notified?0:Math.max(due,nextCheck));
  if(now<earliest){armDetector(earliest-now);return}
  detectorBusy=true;
- nextCheck=now+10000;
+ if(!notified||nextCheck<=now)nextCheck=now+10000;
  try{
   const row=await fetchOfficialLatest(day);
   if(document.hidden||dateEl.value!==day||day!==localDate()||!matchesSlot(row,day,slot))return;
@@ -256,7 +259,10 @@ async function detectLatest(manual=false){
   console.warn('Official latest check failed',error);
  }finally{
   detectorBusy=false;
-  armDetector(Math.max(100,nextCheck-Date.now()));
+  const pending=queuedNotice;
+  queuedNotice=null;
+  if(pending!==null)detectLatest(false,pending);
+  else armDetector(Math.max(100,nextCheck-Date.now()));
  }
 }
 
@@ -304,11 +310,11 @@ function paintBoard(requestedDate,payload,serverError,officialError,saveRows=tru
   document.getElementById('officialSource').textContent=officialCount?'台彩官方直連 '+officialCount+' 期':'';
   document.getElementById('backupSource').textContent=fallbackCount?((payload?.backup_count?'Auzo':'後端')+' 備援 '+fallbackCount+' 期'):'';
   document.getElementById('msg').textContent=officialError&&officialCount?'台彩即時輪詢暫時失敗，顯示已載入資料':(!rows.length?(serverError||officialError?'目前無法載入開獎資料':'當日尚無資料'):'');
-  if(mqttTestPending){
-   const elapsed=((Date.now()-mqttTestPending.receivedAt)/1000).toFixed(2),latestIssue=rows[0]?String(rows[0].issue):'';
-   const confirmed=!!(mqttTestPending.issue&&latestIssue&&Number(latestIssue)>=Number(mqttTestPending.issue)&&officialRows.some(d=>String(d.issue)===latestIssue));
-   setMqttStatus('MQTT 通知 '+(mqttTestPending.issue?mqttTestPending.issue+' 期':'已收到')+'；官方最新 '+(latestIssue||'—')+'；核對 '+elapsed+' 秒'+(confirmed?'（已同步）':'（尚未確認）'));
-   if(confirmed||Date.now()-mqttTestPending.receivedAt>60000)mqttTestPending=null;
+  if(mqttPending&&requestedDate===localDate()){
+   const elapsed=((Date.now()-mqttPending.receivedAt)/1000).toFixed(2),latestIssue=rows[0]?String(rows[0].issue):'';
+   const confirmed=!!(mqttPending.issue&&latestIssue&&officialRows.some(d=>String(d.issue)===mqttPending.issue));
+   setMqttStatus('MQTT '+mqttPending.time+' 收到 '+mqttPending.issue+' 期，'+(confirmed?'台彩已確認（耗時 '+elapsed+' 秒）':'待台彩確認'));
+   if(confirmed||Date.now()-mqttPending.receivedAt>60000)mqttPending=null;
   }
   const signature=JSON.stringify(rows.map(d=>[d.issue,d.numbers,d.super_number,d.draw_time,d.source]));
   if(load.lastSignature===signature&&load.lastDate===requestedDate)return;
@@ -361,55 +367,67 @@ function connectDrawStream(){
 connectDrawStream();
 // Optional Kuaishou MQTT notification test. MQTT is only a wake-up signal;
 // the existing official API fetch remains authoritative for draw numbers.
-const mqttTestEnabled=new URLSearchParams(location.search).get('mqtt')==='1';
-let mqttTestClient=null,mqttTestScriptPromise=null,mqttTestPending=null,mqttTestLastMessage='',mqttTestLastRefresh=0;
+const mqttEnabled=new URLSearchParams(location.search).get('mqtt')!=='0';
+let mqttClient=null,mqttScriptPromise=null,mqttPending=null,mqttLastMessage='';
 const mqttStatus=document.getElementById('mqttStatus');
 function setMqttStatus(text){if(mqttStatus)mqttStatus.textContent=text}
-function loadMqttTestLibrary(){
+function loadMqttLibrary(){
  if(window.mqtt)return Promise.resolve();
- if(mqttTestScriptPromise)return mqttTestScriptPromise;
- mqttTestScriptPromise=new Promise((resolve,reject)=>{
+ if(mqttScriptPromise)return mqttScriptPromise;
+ mqttScriptPromise=new Promise((resolve,reject)=>{
   const script=document.createElement('script');script.src='https://unpkg.com/mqtt@5.10.4/dist/mqtt.min.js';script.async=true;
   script.onload=()=>window.mqtt?resolve():reject(new Error('MQTT 函式庫載入失敗'));
   script.onerror=()=>reject(new Error('MQTT 函式庫下載失敗'));document.head.appendChild(script);
  });
- return mqttTestScriptPromise;
+ return mqttScriptPromise;
 }
-async function connectMqttTest(){
- if(!mqttTestEnabled||document.hidden||mqttTestClient)return;
- setMqttStatus('MQTT 測速測試：連線中…');
+async function connectMqtt(){
+ if(!mqttEnabled||document.hidden||mqttClient)return;
+ setMqttStatus('MQTT：連線中…');
  try{
-  await loadMqttTestLibrary();
-  if(document.hidden||mqttTestClient)return;
+  await loadMqttLibrary();
+  if(document.hidden||mqttClient)return;
   const clientId='bingo_ai_pro_'+Math.random().toString(16).slice(2);
   const client=window.mqtt.connect('wss://bingo2.kuaishou1688.com/mqtt',{clientId,clean:true,connectTimeout:10000,reconnectPeriod:5000,keepalive:30});
-  mqttTestClient=client;
+  mqttClient=client;
   client.on('connect',()=>{
-   setMqttStatus('MQTT 測速測試：已連線，等候快手開獎通知');
+   setMqttStatus('MQTT：已連線，等候快手開獎通知');
    client.subscribe('bingo/data_update',{qos:0},error=>{if(error)setMqttStatus('MQTT 訂閱失敗；原輪詢仍運作')});
   });
-  client.on('reconnect',()=>setMqttStatus('MQTT 測速測試：重新連線中；原輪詢仍運作'));
+  client.on('reconnect',()=>setMqttStatus('MQTT：重新連線中；原輪詢仍運作'));
   client.on('error',()=>setMqttStatus('MQTT 連線錯誤；原輪詢仍運作'));
   client.on('message',(topic,payload)=>{
    if(topic!=='bingo/data_update')return;
+   if(payload.length>65536)return;
    const raw=payload.toString(),now=Date.now();let issue='';
    try{const item=JSON.parse(raw);issue=String(item.issue||item.drawTerm||item.term||item.period||item.latest_issue||item.data?.issue||item.data?.drawTerm||'')}catch(_){}if(!issue){const match=raw.match(/[0-9]{9}/);if(match)issue=match[0]}
-   const signature=issue||raw;
-   if(signature===mqttTestLastMessage)return;
-   mqttTestLastMessage=signature;mqttTestPending={issue,receivedAt:now};
-   setMqttStatus('MQTT 通知 '+(issue?issue+' 期':'已收到')+'；正在向台彩官方核對');
-   if(now-mqttTestLastRefresh>=2000){mqttTestLastRefresh=now;load()}
+   // A notification is only a hint. Never take numbers from the broker.
+   const day=localDate(),slot=currentDrawSlot(day,now);
+   if(client!==mqttClient||document.hidden||dateEl.value!==day||slot===null||
+      !/^\d{9}$/.test(issue)||Date.parse(scheduledOfficialDrawTime(issue,day))!==slot||
+      issue===mqttLastMessage)return;
+   mqttLastMessage=issue;
+   const time=new Date(now+28800000).toISOString().slice(11,19);
+   if(hasOfficialSlot(day,slot)){
+    mqttPending=null;
+    setMqttStatus('MQTT '+time+' 收到 '+issue+' 期（台彩已先確認）');
+    return;
+   }
+   mqttPending={issue,receivedAt:now,time};
+   setMqttStatus('MQTT '+time+' 收到 '+issue+' 期，待台彩確認');
+   if(detectorBusy)queuedNotice=slot;
+   else detectLatest(false,slot);
   });
- }catch(error){setMqttStatus('MQTT 測速測試無法連線；原輪詢仍運作');console.warn('MQTT notification test unavailable',error)}
+ }catch(error){mqttScriptPromise=null;setMqttStatus('MQTT無法連線；原輪詢仍運作');console.warn('MQTT notification unavailable',error)}
 }
-function stopMqttTest(){if(mqttTestClient){mqttTestClient.end(true);mqttTestClient=null}}
-if(mqttTestEnabled)connectMqttTest();
+function stopMqtt(){if(mqttClient){mqttClient.end(true);mqttClient=null}}
+if(mqttEnabled)connectMqtt();
 // Five-second fallback while disconnected; periodic reconciliation also covers
 // writes from another process and reconnect races without downloading all day repeatedly.
 setInterval(()=>{if(!document.hidden&&dateEl.value===localDate()&&(!drawStream||drawStream.readyState!==1||Date.now()-lastDrawStreamActivity>=15000)){load();if(drawStream&&drawStream.readyState===1)lastDrawStreamActivity=Date.now()}},5000);
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(drawStream)drawStream.close();drawStream=null;stopMqttTest()}else{load();connectDrawStream();connectMqttTest()}});
-window.addEventListener('pagehide',()=>{if(drawStream)drawStream.close();drawStream=null;stopMqttTest()});
-window.addEventListener('pageshow',connectDrawStream);
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(drawStream)drawStream.close();drawStream=null;stopMqtt()}else{load();connectDrawStream();connectMqtt()}});
+window.addEventListener('pagehide',()=>{if(drawStream)drawStream.close();drawStream=null;stopMqtt()});
+window.addEventListener('pageshow',()=>{connectDrawStream();connectMqtt()});
 function tickClock(){document.getElementById('liveClock').textContent=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date())}tickClock();setInterval(tickClock,1000);
 // Diagnostic mode: keep the island visible but stop repositioning it on every
 // visualViewport scroll event. This isolates Safari's scroll-linked style updates.
