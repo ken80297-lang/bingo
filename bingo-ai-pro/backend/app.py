@@ -742,6 +742,9 @@ def startup_event() -> None:
         print(f"Collector scheduler setup failed: {exc}")
 
     _schedule_legacy_refresh_jobs()
+    if os.getenv("BOARD_BACKGROUND_BACKUP") == "1":
+        from services.board_backup import install
+        install(scheduler)
 
     if not scheduler.running and _scheduler_has_jobs():
         scheduler.start()
