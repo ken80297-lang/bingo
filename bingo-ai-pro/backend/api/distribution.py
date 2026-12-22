@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from datetime import date as date_type, datetime, timedelta
+import os
+import logging
 from hashlib import sha256
 
 from fastapi import APIRouter, Query, Request
@@ -31,13 +33,23 @@ def distribution(
             minutes_since_first = ready.hour * 60 + ready.minute - (7 * 60 + 5)
             expected = max(0, min(203, minutes_since_first // 5 + 1))
         if len(draws) < expected:
-            backup = {row["issue"]: row for row in get_distribution_draws(day, now)}
+            backup = {}
+            if os.getenv("BOARD_BACKGROUND_BACKUP") == "1" and day == now.date():
+                try:
+                    from services.board_backup import stored
+                    backup = {row["issue"]: row for row in stored(day)}
+                except Exception:
+                    logging.exception("Board-only cache read failed")
+            if not backup or len(backup) < expected:
+                backup.update({row["issue"]: row for row in get_distribution_draws(day, now)})
             official = {str(row["issue"]): row for row in draws}
             backup_count = len(backup.keys() - official.keys())
             draws = sorted((backup | official).values(), key=lambda row: int(row["issue"]), reverse=True)
     if compact:
         fields = ("issue", "numbers", "super_number", "draw_time")
-        draws = [{key: draw.get(key) for key in fields} for draw in draws]
+        if include_backup:
+            fields += ("source",)
+        draws = [{key: draw[key] for key in fields if key in draw} for draw in draws]
     payload = {"date": date, "count": len(draws), "draws": draws}
     if include_backup:
         payload["backup_count"] = backup_count
