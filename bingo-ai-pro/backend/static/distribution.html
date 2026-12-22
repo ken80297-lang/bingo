@@ -219,6 +219,41 @@ function matchesSlot(row,day,slot){
  return row&&Date.parse(row.draw_time)===slot&&Date.parse(scheduledOfficialDrawTime(row.issue,day))===slot&&
    row.numbers.includes(row.super_number)&&row.numbers.every(Number.isInteger);
 }
+// Check only prior slots after a successful current result. No background timers.
+const gapChecks=new Map();
+async function repairEarlierSlots(day,slot){
+ const first=Date.parse(day+'T07:05:00+08:00');
+ if(document.hidden||dateEl.value!==day||day!==localDate()||!officialHistoryCache.has(day)||
+    officialHistoryInFlight.has(day)||Date.now()<blockedUntil||gapChecks.get(day)>=slot)return;
+ const missing=new Set();
+ for(let t=first;t<slot;t+=300000)if(!hasOfficialSlot(day,t))missing.add(t);
+ if(!missing.size)return;
+ gapChecks.set(day,slot);
+ const staged=new Map();
+ try{
+  for(let page=1;page<=3&&missing.size;page++){
+   if(document.hidden||dateEl.value!==day||day!==localDate()||Date.now()<blockedUntil)return;
+   const {rows,totalSize}=await fetchOfficialHistoryPage(day,page,100);
+   for(const raw of rows){
+    const row=normalizeOfficialDraw(raw,day);
+    if(!row)continue;
+    const t=Date.parse(row.draw_time);
+    if(!missing.has(t)||!matchesSlot(row,day,t)||hasOfficialSlot(day,t))continue;
+    staged.set(t,row);missing.delete(t);
+   }
+   if(!rows.length||(totalSize>0&&page*100>=totalSize))break;
+  }
+  if(document.hidden||dateEl.value!==day||day!==localDate()||!staged.size)return;
+  const additions=[...staged].filter(([t])=>!hasOfficialSlot(day,t)).map(([,row])=>row);
+  if(!additions.length)return;
+  officialHistoryCache.set(day,[...(officialHistoryCache.get(day)||[]),...additions]);
+  saveOfficialRows(day,additions);
+  if(load.lastDate===day)paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
+ }catch(error){
+  if(error.status===403||error.status===429)gapChecks.set(day,Infinity);
+  console.warn('Earlier official results unavailable',error);
+ }
+}
 function saveOfficialRows(day,rows){
  syncOfficialDraws(day,rows).catch(error=>{
   if(dateEl.value===day)document.getElementById('databaseSource').textContent='資料庫回存失敗';
@@ -253,6 +288,7 @@ async function detectLatest(manual=false,noticeSlot=null){
   byIssue.set(row.issue,row);
   detectedDays.set(day,[...byIssue.values()]);
   saveOfficialRows(day,[row]);
+  void repairEarlierSlots(day,slot);
   if(load.lastDate===day)paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
  }catch(error){
   if(error.status===403||error.status===429)blockedUntil=Math.max(end,Date.now()+60000);
@@ -305,10 +341,10 @@ function paintBoard(requestedDate,payload,serverError,officialError,saveRows=tru
    merged.set(key,{...previous,...draw,draw_time:draw.draw_time||previous?.draw_time||null,source:'taiwan_lottery'});
   });
   rows=[...merged.values()].sort((a,b)=>Number(b.issue)-Number(a.issue));
-  const officialCount=rows.filter(draw=>draw.source==='taiwan_lottery').length;
+  const officialCount=rows.filter(draw=>String(draw.source||'').startsWith('taiwan_lottery')).length;
   const fallbackCount=Math.max(0,rows.length-officialCount);
-  document.getElementById('officialSource').textContent=officialCount?'台彩官方直連 '+officialCount+' 期':'';
-  document.getElementById('backupSource').textContent=fallbackCount?((payload?.backup_count?'Auzo':'後端')+' 備援 '+fallbackCount+' 期'):'';
+  document.getElementById('officialSource').textContent=officialCount?'台彩資料 '+officialCount+' 期':'';
+  document.getElementById('backupSource').textContent=fallbackCount?('備援 '+fallbackCount+' 期'):'';
   document.getElementById('msg').textContent=officialError&&officialCount?'台彩即時輪詢暫時失敗，顯示已載入資料':(!rows.length?(serverError||officialError?'目前無法載入開獎資料':'當日尚無資料'):'');
   if(mqttPending&&requestedDate===localDate()){
    const elapsed=((Date.now()-mqttPending.receivedAt)/1000).toFixed(2),latestIssue=rows[0]?String(rows[0].issue):'';
