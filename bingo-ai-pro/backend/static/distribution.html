@@ -210,6 +210,8 @@ async function fetchOfficialLatest(drawDate){
 // The latest-result clock is independent of SSE, backend reads and history paging.
 const detectedDays=new Map();
 let detectorBusy=false,nextCheck=0,blockedUntil=0,detectorTimer;
+const detectorEvents=[];
+function recordDetectorEvent(event){if([event.start_ms,event.end_ms,event.paint_ms].some(v=>v!==null&&(!Number.isFinite(v)||v< -300000||v>3600000)))return;detectorEvents.push(event);if(detectorEvents.length>12)detectorEvents.shift()}
 function currentDrawSlot(day,now){
  const first=Date.parse(day+'T07:05:00+08:00');
  const index=Math.floor((now-first)/300000);
@@ -280,20 +282,29 @@ async function detectLatest(manual=false,noticeSlot=null){
  const earliest=Math.max(blockedUntil,manual||notified?0:Math.max(due,nextCheck));
  if(now<earliest){armDetector(earliest-now);return}
  detectorBusy=true;
+ const event={slot:Math.trunc(slot/1000),start_ms:Math.round(now-slot),end_ms:0,outcome:'error',issue:null,paint_ms:null};
  if(!notified||nextCheck<=now)nextCheck=now+10000;
  try{
   const row=await fetchOfficialLatest(day);
-  if(document.hidden||dateEl.value!==day||day!==localDate()||!matchesSlot(row,day,slot))return;
+  event.end_ms=Math.round(Date.now()-slot);
+  event.issue=row&&/^\d{9}$/.test(String(row.issue))?String(row.issue):null;
+  if(document.hidden||dateEl.value!==day||day!==localDate()){event.outcome='inactive';return}
+  if(!matchesSlot(row,day,slot)){event.outcome='stale';return}
+  event.outcome='current';
   const byIssue=new Map((detectedDays.get(day)||[]).map(d=>[d.issue,d]));
   byIssue.set(row.issue,row);
   detectedDays.set(day,[...byIssue.values()]);
   saveOfficialRows(day,[row]);
+  paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
+  event.paint_ms=Math.round(Date.now()-slot);
   void repairEarlierSlots(day,slot);
-  if(load.lastDate===day)paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
  }catch(error){
+  event.end_ms=event.end_ms||Math.round(Date.now()-slot);
+  if(event.outcome!=='current')event.outcome=error.status===403?'403':error.status===429?'429':error.name==='AbortError'?'timeout':'error';
   if(error.status===403||error.status===429)blockedUntil=Math.max(end,Date.now()+60000);
   console.warn('Official latest check failed',error);
  }finally{
+  recordDetectorEvent(event);
   detectorBusy=false;
   const pending=queuedNotice;
   queuedNotice=null;
@@ -321,6 +332,7 @@ async function load(){
     load.etag=response.headers.get('ETag');load.etagDate=requestedDate;
    }
   }catch(error){serverError=error}
+  if(dateEl.value===requestedDate&&payload)paintBoard(requestedDate,payload,serverError,null,false);
   let officialError=null;
   try{await getOfficialHistory(requestedDate)}catch(error){officialError=error}
   if(dateEl.value!==requestedDate)return;
@@ -402,8 +414,10 @@ async function sendBoardHeartbeat(){
  presenceBusy=true;
  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
  try{
-  const r=await fetch('/api/distribution/heartbeat',{method:'POST',cache:'no-store',signal:controller.signal});
+  const events=detectorEvents.slice(0,8);
+  const r=await fetch('/api/distribution/heartbeat',{method:'POST',cache:'no-store',signal:controller.signal,headers:{'content-type':'application/json'},body:JSON.stringify({events})});
   if(!r.ok)throw new Error('heartbeat '+r.status);
+  for(const event of events){const i=detectorEvents.indexOf(event);if(i>=0)detectorEvents.splice(i,1)}
   presenceStatus.textContent=!document.hidden&&dateEl.value===localDate()?'球版在線':'';
  }catch(_){presenceStatus.textContent=!document.hidden&&dateEl.value===localDate()?'在線訊號未確認':''}
  finally{clearTimeout(timeout);presenceBusy=false}
