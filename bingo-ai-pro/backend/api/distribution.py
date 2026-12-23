@@ -5,7 +5,7 @@ import os
 import logging
 from hashlib import sha256
 
-from fastapi import APIRouter, Query, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 
 from collectors.taiwan_lottery_collector import TAIPEI_TZ
@@ -13,6 +13,19 @@ from database.official_draw_store import get_official_draws_by_date
 from providers.auzo import get_distribution_draws
 
 router = APIRouter(prefix="/api", tags=["distribution"])
+
+
+@router.post("/distribution/heartbeat")
+def distribution_heartbeat(request: Request) -> Response:
+    from urllib.parse import urlsplit
+    from services.board_presence import mark_active, TTL_SECONDS
+
+    origin = request.headers.get("origin", "")
+    if not origin or urlsplit(origin).netloc.lower() != request.headers.get("host", "").lower():
+        raise HTTPException(status_code=403, detail="same-origin required")
+    mark_active()
+    return JSONResponse({"ok": True, "ttl_seconds": TTL_SECONDS},
+                        headers={"Cache-Control": "no-store"})
 
 
 @router.get("/distribution")
