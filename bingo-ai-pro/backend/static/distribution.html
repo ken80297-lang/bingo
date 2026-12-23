@@ -113,13 +113,13 @@ function renderSixDraws(rows,drawDate){
 }
 
 const OFFICIAL_API_BASE='https://api.taiwanlottery.com/TLCAPIWeB/Lottery/';
-const officialHistoryCache=new Map(),officialHistoryInFlight=new Map();
+const officialHistoryCache=new Map(),officialHistoryInFlight=new Map(),historyRetryAt=new Map();
 const savedByDay=new Map();
 function showSavedDay(day){
  const saved=savedByDay.get(day);
  document.getElementById('databaseSource').textContent=saved?'已回存資料庫 '+saved.size+' 期（最新 '+Math.max(...saved)+'）':'';
 }
-const officialSyncSignatures=new Map();let officialSyncInFlight=null;
+const officialSyncSignatures=new Map();let officialSyncInFlight=null,officialSyncRetryAt=0;
 function scheduledOfficialDrawTime(issue,drawDate){
  const parts=String(drawDate||'').split('-').map(Number);
  if(parts.length!==3||parts.some(n=>!Number.isFinite(n)))return null;
@@ -166,6 +166,7 @@ async function fetchOfficialHistoryPage(drawDate,pageNum,pageSize){
 async function getOfficialHistory(drawDate){
  if(officialHistoryCache.has(drawDate))return officialHistoryCache.get(drawDate);
  if(officialHistoryInFlight.has(drawDate))return officialHistoryInFlight.get(drawDate);
+ if(Date.now()<(historyRetryAt.get(drawDate)||0))throw new Error('官方歷史資料等待重試');
  const task=(async()=>{
   const pageSize=100,first=await fetchOfficialHistoryPage(drawDate,1,pageSize);
   const pages=Math.max(1,Math.ceil(first.totalSize/pageSize));
@@ -176,7 +177,7 @@ async function getOfficialHistory(drawDate){
   return officialRows;
  })();
  officialHistoryInFlight.set(drawDate,task);
- try{return await task}catch(error){officialHistoryInFlight.delete(drawDate);throw error}finally{officialHistoryInFlight.delete(drawDate)}
+ try{return await task}catch(error){historyRetryAt.set(drawDate,Date.now()+((error.status===403||error.status===429)?300000:30000));throw error}finally{officialHistoryInFlight.delete(drawDate)}
 }
 async function syncOfficialDraws(drawDate,draws){
  while(officialSyncInFlight){try{await officialSyncInFlight}catch(_){/* retry unsaved rows */}}
@@ -185,9 +186,11 @@ async function syncOfficialDraws(drawDate,draws){
   const key=drawDate+':'+String(d.issue),signature=JSON.stringify([d.draw_time||null,d.numbers,d.super_number??null]);
   return officialSyncSignatures.get(key)!==signature;
  });
- if(!changed.length)return;
+ if(!changed.length||Date.now()<officialSyncRetryAt)return;
  officialSyncInFlight=(async()=>{
-  const response=await fetch('/api/official/browser-ingest',{method:'POST',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify({draw_date:drawDate,draws:changed.map(d=>({issue:String(d.issue),draw_time:d.draw_time||null,numbers:d.numbers,super_number:d.super_number??null}))})});
+  const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),12000);
+  let response;
+  try{response=await fetch('/api/official/browser-ingest',{method:'POST',cache:'no-store',signal:controller.signal,headers:{'content-type':'application/json'},body:JSON.stringify({draw_date:drawDate,draws:changed.map(d=>({issue:String(d.issue),draw_time:d.draw_time||null,numbers:d.numbers,super_number:d.super_number??null}))})});}finally{clearTimeout(timeout)}
   let result={};try{result=await response.json()}catch(_){}
   if(!response.ok||result.status!=='ok')throw new Error(result.detail?.message||result.detail||('HTTP '+response.status));
   changed.forEach(d=>officialSyncSignatures.set(drawDate+':'+String(d.issue),JSON.stringify([d.draw_time||null,d.numbers,d.super_number??null])));
@@ -196,7 +199,7 @@ async function syncOfficialDraws(drawDate,draws){
   savedByDay.set(drawDate,saved);
   if(dateEl.value===drawDate)showSavedDay(drawDate);
  })();
- try{await officialSyncInFlight}finally{officialSyncInFlight=null}
+ try{await officialSyncInFlight;officialSyncRetryAt=0}catch(error){officialSyncRetryAt=Date.now()+30000;throw error}finally{officialSyncInFlight=null}
 }
 async function fetchOfficialLatest(drawDate){
  const content=await fetchOfficialJson(OFFICIAL_API_BASE+'LatestBingoResult');
@@ -221,16 +224,17 @@ function matchesSlot(row,day,slot){
  return row&&Date.parse(row.draw_time)===slot&&Date.parse(scheduledOfficialDrawTime(row.issue,day))===slot&&
    row.numbers.includes(row.super_number)&&row.numbers.every(Number.isInteger);
 }
-// Check only prior slots after a successful current result. No background timers.
-const gapChecks=new Map();
+// Recover prior slots independently of the latest-result poll; bounded retries.
+const gapChecks=new Map(),gapInFlight=new Set();
 async function repairEarlierSlots(day,slot){
  const first=Date.parse(day+'T07:05:00+08:00');
  if(document.hidden||dateEl.value!==day||day!==localDate()||!officialHistoryCache.has(day)||
-    officialHistoryInFlight.has(day)||Date.now()<blockedUntil||gapChecks.get(day)>=slot)return;
+    officialHistoryInFlight.has(day)||gapInFlight.has(day)||Date.now()<blockedUntil||Date.now()<(gapChecks.get(day)||0))return;
  const missing=new Set();
  for(let t=first;t<slot;t+=300000)if(!hasOfficialSlot(day,t))missing.add(t);
  if(!missing.size)return;
- gapChecks.set(day,slot);
+ gapChecks.set(day,Date.now()+60000);
+ gapInFlight.add(day);
  const staged=new Map();
  try{
   for(let page=1;page<=3&&missing.size;page++){
@@ -252,15 +256,22 @@ async function repairEarlierSlots(day,slot){
   saveOfficialRows(day,additions);
   if(load.lastDate===day)paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
  }catch(error){
-  if(error.status===403||error.status===429)gapChecks.set(day,Infinity);
+  if(error.status===403||error.status===429)gapChecks.set(day,Date.now()+300000);
   console.warn('Earlier official results unavailable',error);
- }
+ }finally{gapInFlight.delete(day)}
 }
 function saveOfficialRows(day,rows){
  syncOfficialDraws(day,rows).catch(error=>{
   if(dateEl.value===day)document.getElementById('databaseSource').textContent='資料庫回存失敗';
   console.warn('official browser database sync failed',error);
  });
+}
+function acceptDetectedRow(day,row){
+ const byIssue=new Map((detectedDays.get(day)||[]).map(d=>[d.issue,d]));
+ byIssue.set(row.issue,row);
+ detectedDays.set(day,[...byIssue.values()]);
+ saveOfficialRows(day,[row]);
+ paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
 }
 function armDetector(ms){
  clearTimeout(detectorTimer);
@@ -289,13 +300,16 @@ async function detectLatest(manual=false,noticeSlot=null){
   event.end_ms=Math.round(Date.now()-slot);
   event.issue=row&&/^\d{9}$/.test(String(row.issue))?String(row.issue):null;
   if(document.hidden||dateEl.value!==day||day!==localDate()){event.outcome='inactive';return}
-  if(!matchesSlot(row,day,slot)){event.outcome='stale';return}
+  const rowSlot=row?Date.parse(row.draw_time):NaN;
+  const liveSlot=currentDrawSlot(day,Date.now());
+  if(!matchesSlot(row,day,slot)){
+   event.outcome='stale';
+   if(rowSlot<slot&&matchesSlot(row,day,rowSlot)&&!hasOfficialSlot(day,rowSlot))acceptDetectedRow(day,row);
+   else if(liveSlot!==null&&rowSlot===liveSlot&&matchesSlot(row,day,rowSlot))acceptDetectedRow(day,row);
+   return;
+  }
   event.outcome='current';
-  const byIssue=new Map((detectedDays.get(day)||[]).map(d=>[d.issue,d]));
-  byIssue.set(row.issue,row);
-  detectedDays.set(day,[...byIssue.values()]);
-  saveOfficialRows(day,[row]);
-  paintBoard(day,load.serverDate===day?load.serverPayload:null,null,null,false);
+  acceptDetectedRow(day,row);
   event.paint_ms=Math.round(Date.now()-slot);
   void repairEarlierSlots(day,slot);
  }catch(error){
@@ -424,6 +438,22 @@ async function sendBoardHeartbeat(){
 }
 sendBoardHeartbeat();
 setInterval(sendBoardHeartbeat,15000);
+// Safari may suspend timers. Resume on foreground and independently reconcile gaps.
+function recoverBoard(){
+ if(document.hidden||dateEl.value!==localDate())return;
+ const day=dateEl.value,now=Date.now(),slot=currentDrawSlot(day,now);
+ void detectLatest();
+ if(slot!==null&&(hasOfficialSlot(day,slot)||now-slot>=120000))void repairEarlierSlots(day,slot);
+ if(!officialSyncInFlight&&now>=officialSyncRetryAt){
+  const rows=new Map([...(officialHistoryCache.get(day)||[]),...(detectedDays.get(day)||[])].map(row=>[row.issue,row]));
+  if(rows.size)saveOfficialRows(day,[...rows.values()]);
+ }
+}
+setInterval(recoverBoard,15000);
+window.addEventListener('pageshow',recoverBoard);
+window.addEventListener('focus',recoverBoard);
+window.addEventListener('online',()=>{recoverBoard();load();sendBoardHeartbeat()});
+document.addEventListener('visibilitychange',recoverBoard);
 document.addEventListener('visibilitychange',sendBoardHeartbeat);
 dateEl.addEventListener('change',sendBoardHeartbeat);
 document.getElementById('today').addEventListener('click',sendBoardHeartbeat);
