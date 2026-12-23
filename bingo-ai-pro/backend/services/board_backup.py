@@ -6,6 +6,7 @@ import os
 import sqlite3
 
 from collectors.taiwan_lottery_collector import TAIPEI_TZ
+from services.board_presence import is_active
 from providers.auzo import get_distribution_draws
 
 DB = os.environ.get("BOARD_BACKUP_PATH", "/tmp/bingo-board-backup.sqlite")
@@ -26,6 +27,26 @@ def collect(now=None):
     slot = now.replace(minute=now.minute//5*5, second=0, microsecond=0)
     if slot.hour*60+slot.minute < 425 or now-slot < timedelta(seconds=40) or _last == slot:
         return
+    # A heartbeat grants only a short head start, never disables fallback.
+    active = is_active()
+    if active and now-slot < timedelta(seconds=60):
+        return
+    try:
+        from database.official_draw_store import get_official_draws_by_date
+        if not active:
+            official = []
+        else:
+            official = get_official_draws_by_date(slot.date().isoformat())
+        if any(
+            datetime.fromisoformat(row["draw_time"].replace("Z", "+00:00")) == slot
+            and len(row.get("numbers") or []) == 20
+            and row.get("super_number") in row["numbers"]
+            for row in official
+        ):
+            _last = slot
+            return
+    except Exception:
+        pass
     day = slot.date()
     previous = {r["issue"]: r for r in stored(day)}
     changed = []
