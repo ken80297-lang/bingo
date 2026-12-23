@@ -41,7 +41,7 @@ html.annotation-drawing #annotationHost,html.annotation-drawing #annotationHost 
 </div>
 <section id="sixDraws" class="six-draws" aria-label="最近六期開獎數字陣列"></section>
 <div class="table-wrap" id="annotationHost"><svg id="annotationLayer" class="annotation-layer" xmlns="http://www.w3.org/2000/svg" aria-label="個人標記畫板" width="1" height="1"><rect width="100%" height="100%" fill="transparent" pointer-events="all"/><g id="annotationPaths" pointer-events="none"></g></svg><table id="grid"><colgroup><col style="width:92px"><col style="width:54px"><col style="width:42px"><col span="80" style="width:24px"></colgroup><thead><tr id="head"><th class="issue head-issue">期號</th><th class="time head-time">時間</th><th class="odd-even head-odd-even">單雙</th></tr></thead><tbody id="body"></tbody></table></div>
-<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="officialSource" class="latest-label"></span><span id="databaseSource" role="status"></span><span id="backupSource"></span><span id="mqttStatus" role="status"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
+<div class="status"><span id="day"></span><span>已開期數：<strong id="count">—</strong> / 203</span><span>最新：<strong id="latest">—</strong></span><span id="next"></span><span id="presenceStatus" role="status"></span><span id="officialSource" class="latest-label"></span><span id="databaseSource" role="status"></span><span id="backupSource"></span><span id="mqttStatus" role="status"></span><span id="msg"></span><span id="annotationStorageStatus" role="status" style="font-weight:700"></span></div>
 </main>
 <script>
 const pad=n=>String(n).padStart(2,'0'); const localDate=()=>new Date(Date.now()+28800000).toISOString().slice(0,10);
@@ -392,6 +392,27 @@ document.getElementById('reload').onclick=()=>{load();detectLatest(true)};
 document.getElementById('today').onclick=()=>{dateEl.value=localDate();showSavedDay(dateEl.value);load();detectLatest()};
 document.addEventListener('visibilitychange',()=>detectLatest());
 load();detectLatest();
+const presenceStatus=document.getElementById('presenceStatus');
+let presenceBusy=false;
+async function sendBoardHeartbeat(){
+ if(document.hidden||dateEl.value!==localDate()){
+  presenceStatus.textContent='';return;
+ }
+ if(presenceBusy)return;
+ presenceBusy=true;
+ const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),5000);
+ try{
+  const r=await fetch('/api/distribution/heartbeat',{method:'POST',cache:'no-store',signal:controller.signal});
+  if(!r.ok)throw new Error('heartbeat '+r.status);
+  presenceStatus.textContent=!document.hidden&&dateEl.value===localDate()?'球版在線':'';
+ }catch(_){presenceStatus.textContent=!document.hidden&&dateEl.value===localDate()?'在線訊號未確認':''}
+ finally{clearTimeout(timeout);presenceBusy=false}
+}
+sendBoardHeartbeat();
+setInterval(sendBoardHeartbeat,15000);
+document.addEventListener('visibilitychange',sendBoardHeartbeat);
+dateEl.addEventListener('change',sendBoardHeartbeat);
+document.getElementById('today').addEventListener('click',sendBoardHeartbeat);
 let drawStream=null,lastDrawStreamActivity=0;
 function connectDrawStream(){
  if(drawStream||document.hidden||!window.EventSource)return;
