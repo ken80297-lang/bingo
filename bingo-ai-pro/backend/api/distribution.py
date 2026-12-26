@@ -24,7 +24,7 @@ class DetectorEvent(BaseModel):
     outcome: Literal["current", "stale", "inactive", "403", "429", "timeout", "error"]
     issue: str | None = Field(default=None, pattern=r"^\d{9}$")
     paint_ms: int | None = Field(default=None, ge=-300000, le=3600000)
-    trigger: Literal['poll', 'mqtt', 'manual'] | None = None
+    trigger: Literal['poll', 'mqtt', 'mqtt_retry', 'manual'] | None = None
     mqtt_received_ms: int | None = Field(default=None, ge=-300000, le=3600000)
 
 
