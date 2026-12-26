@@ -1,4 +1,7 @@
 import os
+import json
+import time
+from typing import Literal
 from datetime import date, datetime, timezone, timedelta
 
 from fastapi import APIRouter, HTTPException, Request
@@ -74,10 +77,14 @@ class BrowserOfficialDraw(BaseModel):
 class BrowserOfficialBatch(BaseModel):
     draw_date: date
     draws: list[BrowserOfficialDraw] = Field(..., min_length=1, max_length=203)
+    lane: Literal['latest', 'history', 'legacy'] = 'legacy'
+    queue_wait_ms: int | None = Field(default=None, ge=0, le=86400000)
 
 
 @router.post("/browser-ingest")
 def api_official_browser_ingest(payload: BrowserOfficialBatch, request: Request):
+    received_at = datetime.now(timezone.utc).isoformat()
+    started = time.perf_counter()
     origin = (request.headers.get("origin") or "").rstrip("/")
     if origin != BROWSER_INGEST_ORIGIN:
         raise HTTPException(status_code=403, detail="same-origin browser ingest required")
@@ -101,7 +108,7 @@ def api_official_browser_ingest(payload: BrowserOfficialBatch, request: Request)
         if issue in seen:
             raise HTTPException(status_code=400, detail=f"duplicate issue: {issue}")
         seen.add(issue)
-        if draw.super_number is not None and not 1 <= int(draw.super_number) <= 80:
+        if draw.super_number is None or int(draw.super_number) not in numbers:
             raise HTTPException(status_code=400, detail=f"invalid super number for issue {issue}")
         prepared.append({
             "issue": issue,
@@ -118,9 +125,19 @@ def api_official_browser_ingest(payload: BrowserOfficialBatch, request: Request)
         })
 
     result = save_official_draws(prepared)
-    if result.get("status") != "ok" or int(result.get("saved") or 0) != len(prepared):
-        raise HTTPException(status_code=503, detail={"message": "database write failed", "result": result})
     latest_issue = max(seen, key=int)
+    complete = result.get("status") == "ok" and int(result.get("saved") or 0) == len(prepared)
+    cloud_configured = bool(os.getenv("DATABASE_URL") or os.getenv("DATABASE_TYPE") == "postgres")
+    if cloud_configured and result.get("storage") != "cloud":
+        complete = False
+    print("BROWSER_RELAY_INGEST", json.dumps({
+        "received_at": received_at, "latest_issue": latest_issue, "count": len(prepared),
+        "lane": payload.lane, "queue_wait_ms": payload.queue_wait_ms,
+        "duration_ms": round((time.perf_counter() - started) * 1000, 2),
+        "storage": result.get("storage"), "status": "ok" if complete else "error",
+    }), flush=True)
+    if not complete:
+        raise HTTPException(status_code=503, detail={"message": "database write failed"})
     publish_draw(latest_issue)
     return {
         "status": "ok",

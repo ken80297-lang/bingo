@@ -1013,7 +1013,7 @@ def get_official_draws_by_date(draw_date: str) -> list[dict]:
         """
         select id, issue, draw_date, draw_time, numbers, open_order_numbers,
                super_number, win_no_only, source, verification_status, fetched_at,
-               verified, created_at, updated_at
+               verified, created_at, updated_at, 'cloud' as read_storage
         from official_draw_history
         where draw_date = %s
           and issue ~ '^[0-9]+$'
@@ -1027,7 +1027,7 @@ def get_official_draws_by_date(draw_date: str) -> list[dict]:
         sqlite_sql="""
         select id, issue, draw_date, draw_time, numbers, open_order_numbers,
                super_number, win_no_only, source, verification_status, fetched_at,
-               verified, created_at, updated_at
+               verified, created_at, updated_at, 'sqlite' as read_storage
         from official_draw_history
         where draw_date = ?
           and issue glob '[0-9]*'
@@ -1038,4 +1038,4 @@ def get_official_draws_by_date(draw_date: str) -> list[dict]:
         limit 203
         """,
     )
-    return [_row_to_official_summary(row) for row in rows]
+    return [{**_row_to_official_summary(row), "read_storage": row[-1]} for row in rows]
