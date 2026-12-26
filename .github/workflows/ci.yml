@@ -42,6 +42,9 @@ jobs:
         uses: actions/setup-node@v5
         with:
           node-version: '20'
+      - name: Run isolated board detector and relay tests
+        working-directory: bingo-ai-pro/backend
+        run: node --test tests/test_mqtt_detector.cjs tests/test_browser_relay.cjs
       - name: Install frontend dependencies
         run: npm install
       - name: Build frontend
