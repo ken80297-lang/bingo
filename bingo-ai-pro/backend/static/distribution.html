@@ -337,21 +337,43 @@ function armDetector(ms){
 function hasOfficialSlot(day,slot){
  return [detectedDays,officialHistoryCache].some(cache=>(cache.get(day)||[]).some(row=>matchesSlot(row,day,slot)));
 }
-let queuedNotice=null,lastMqttNotice=null;
+let queuedNotice=null,lastMqttNotice=null,mqttRetry=null,mqttRetryUsedSlot=null;
+const MQTT_STALE_RETRY_MS=3000;
+function normalDetectorDue(slot){return Math.max(slot+40000,nextCheck,blockedUntil)}
+function scheduleNextDetector(day){
+ const now=Date.now(),slot=currentDrawSlot(day,now);
+ if(document.hidden||dateEl.value!==day||day!==localDate()){mqttRetry=null;return}
+ if(slot===null){mqttRetry=null;armDetector(30000);return}
+ const regular=normalDetectorDue(slot);
+ if(mqttRetry&&(mqttRetry.slot!==slot||blockedUntil>now||mqttRetry.at>=regular))mqttRetry=null;
+ armDetector((mqttRetry?Math.min(regular,mqttRetry.at):regular)-now);
+}
+function pauseDetector(){
+ clearTimeout(detectorTimer);
+ mqttRetry=null;queuedNotice=null;
+}
 async function detectLatest(manual=false,noticeSlot=null){
  clearTimeout(detectorTimer);
  const day=dateEl.value,now=Date.now();
- if(document.hidden||day!==localDate()||detectorBusy)return;
+ if(document.hidden||day!==localDate()){pauseDetector();return}
+ if(detectorBusy)return;
  const slot=currentDrawSlot(day,now);
- if(slot===null){armDetector(30000);return}
- const due=slot+40000,end=slot+300000;
+ if(slot===null){mqttRetry=null;armDetector(30000);return}
+ const end=slot+300000;
  const notified=noticeSlot===slot;
- if(hasOfficialSlot(day,slot)&&!manual){armDetector(end+40000-now);return}
- const earliest=Math.max(blockedUntil,manual||notified?0:Math.max(due,nextCheck));
+ if(hasOfficialSlot(day,slot)&&!manual){mqttRetry=null;armDetector(end+40000-now);return}
+ const regular=normalDetectorDue(slot);
+ // A regular check that is already due replaces the supplemental attempt.
+ // Never run the retry on a new slot, during backoff, or after confirmation.
+ if(mqttRetry&&(mqttRetry.slot!==slot||blockedUntil>now||now>=regular||manual||notified))mqttRetry=null;
+ const retrying=!!(mqttRetry&&now>=mqttRetry.at);
+ const earliest=Math.max(blockedUntil,manual||notified||retrying?0:Math.min(regular,mqttRetry?.at??Infinity));
  if(now<earliest){armDetector(earliest-now);return}
+ if(retrying)mqttRetry=null;
  detectorBusy=true;
- const event={slot:Math.trunc(slot/1000),start_ms:Math.round(now-slot),end_ms:0,outcome:'error',issue:null,paint_ms:null,trigger:manual?'manual':notified?'mqtt':'poll',mqtt_received_ms:lastMqttNotice?.slot===slot?Math.round(lastMqttNotice.at-slot):null};
- if(!notified||nextCheck<=now)nextCheck=now+10000;
+ const event={slot:Math.trunc(slot/1000),start_ms:Math.round(now-slot),end_ms:0,outcome:'error',issue:null,paint_ms:null,trigger:manual?'manual':notified?'mqtt':retrying?'mqtt_retry':'poll',mqtt_received_ms:lastMqttNotice?.slot===slot?Math.round(lastMqttNotice.at-slot):null};
+ // The supplemental request must not shift the normal ten-second cadence.
+ if(!retrying&&(!notified||nextCheck<=now))nextCheck=now+10000;
  try{
   const row=await fetchOfficialLatest(day);
   event.end_ms=Math.round(Date.now()-slot);
@@ -363,8 +385,17 @@ async function detectLatest(manual=false,noticeSlot=null){
    event.outcome='stale';
    if(rowSlot<slot&&matchesSlot(row,day,rowSlot)&&!hasOfficialSlot(day,rowSlot))acceptDetectedRow(day,row);
    else if(liveSlot!==null&&rowSlot===liveSlot&&matchesSlot(row,day,rowSlot))acceptDetectedRow(day,row);
+   // MQTT is only a hint. At most one supplemental official check per slot,
+   // and only when it would beat the regular check.
+   const retryAt=Date.now()+MQTT_STALE_RETRY_MS;
+   if(notified&&mqttRetryUsedSlot!==slot&&liveSlot===slot&&retryAt<end&&
+      retryAt<normalDetectorDue(slot)&&Date.now()>=blockedUntil&&!hasOfficialSlot(day,slot)){
+    mqttRetryUsedSlot=slot;
+    mqttRetry={slot,at:retryAt};
+   }
    return;
   }
+  mqttRetry=null;
   event.outcome='current';
   acceptDetectedRow(day,row);
   event.paint_ms=Math.round(Date.now()-slot);
@@ -372,7 +403,10 @@ async function detectLatest(manual=false,noticeSlot=null){
  }catch(error){
   event.end_ms=event.end_ms||Math.round(Date.now()-slot);
   if(event.outcome!=='current')event.outcome=error.status===403?'403':error.status===429?'429':error.name==='AbortError'?'timeout':'error';
-  if(error.status===403||error.status===429)blockedUntil=Math.max(end,Date.now()+60000);
+  if(error.status===403||error.status===429){
+   mqttRetry=null;
+   blockedUntil=Math.max(end,Date.now()+60000);
+  }
   console.warn('Official latest check failed',error);
  }finally{
   recordDetectorEvent(event);
@@ -380,7 +414,7 @@ async function detectLatest(manual=false,noticeSlot=null){
   const pending=queuedNotice;
   queuedNotice=null;
   if(pending!==null)detectLatest(false,pending);
-  else armDetector(Math.max(100,nextCheck-Date.now()));
+  else scheduleNextDetector(dateEl.value);
  }
 }
 
@@ -473,7 +507,6 @@ function paintBoard(requestedDate,payload,serverError,officialError,saveRows=tru
 dateEl.addEventListener('change',()=>{showSavedDay(dateEl.value);load();detectLatest()});
 document.getElementById('reload').onclick=()=>{load();detectLatest(true)};
 document.getElementById('today').onclick=()=>{dateEl.value=localDate();showSavedDay(dateEl.value);load();detectLatest()};
-document.addEventListener('visibilitychange',()=>detectLatest());
 load();detectLatest();
 const presenceStatus=document.getElementById('presenceStatus');
 let presenceBusy=false;
@@ -497,7 +530,9 @@ sendBoardHeartbeat();
 setInterval(sendBoardHeartbeat,15000);
 // Safari may suspend timers. Resume on foreground and independently reconcile gaps.
 function recoverBoard(){
- if(document.hidden||dateEl.value!==localDate())return;
+ // Do not issue catch-up bursts after Safari suspends the page. On resume the
+ // detector uses absolute slot deadlines and handles one overdue poll.
+ if(document.hidden||dateEl.value!==localDate()){pauseDetector();return}
  const day=dateEl.value,now=Date.now(),slot=currentDrawSlot(day,now);
  void detectLatest();
  if(slot!==null&&(hasOfficialSlot(day,slot)||now-slot>=120000))void repairEarlierSlots(day,slot);
