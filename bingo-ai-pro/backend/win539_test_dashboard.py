@@ -5,6 +5,8 @@ import json
 import os
 from pathlib import Path
 from time import perf_counter
+from threading import Thread
+import win539_auto_trial as trial
 from providers.win539 import parse_snapshot, SnapshotError
 
 PAGE = Path(__file__).with_suffix(".html").read_bytes()
@@ -32,7 +34,10 @@ class Handler(BaseHTTPRequestHandler):
         if self.path == "/":
             return self.reply(200, PAGE, "text/html; charset=utf-8")
         if self.path == "/healthz":
-            return self.reply(200, {"ok": True, "isolated": True, "outbound_fetch": False})
+            return self.reply(200, {"ok": True, "isolated": True, "outbound_fetch": "bounded_trial"}
+            )
+        if self.path == "/api/trial":
+            return self.reply(200, trial.publish())
         if self.path == "/api/sample":
             start = perf_counter()
             rows = parse_snapshot(FIXTURE, OBSERVED)
@@ -66,4 +71,5 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(400, {"error": "解析失敗"})
 
 if __name__ == "__main__":
+    Thread(target=trial.run, daemon=True).start()
     ThreadingHTTPServer(("0.0.0.0", int(os.environ.get("PORT", "10000"))), Handler).serve_forever()
