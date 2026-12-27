@@ -1,5 +1,5 @@
 """Finite public-page research, separate from the permission-gated adapter CLI.
-No scheduler outside this fixed three-slot trial and no production dependencies.
+No scheduler outside this fixed two-slot closing trial and no production dependencies.
 """
 from datetime import datetime, timedelta, timezone
 from threading import Lock
@@ -13,8 +13,8 @@ import math
 
 AGENT = "BingoAI-539win-isolated-research/1.0"
 ROBOTS = "https://dpt.539win.com/robots.txt"
-SLOTS = [(datetime.fromisoformat("2026-12-27T23:20:00+08:00") + timedelta(minutes=5*i),
-          str(115073276+i)) for i in range(3)]
+SLOTS = [(datetime.fromisoformat("2026-12-27T23:50:00+08:00") + timedelta(minutes=5*i),
+          str(115073282+i)) for i in range(2)]
 LOCK = Lock()
 STATE = {"status": "waiting", "robots": "pending", "rows": [
     {"slot": slot.isoformat(), "expected_issue": issue, "status": "waiting", "attempts": []}
