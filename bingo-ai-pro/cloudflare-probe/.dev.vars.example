@@ -1,0 +1,2 @@
+# Read-only probe authorization. Set a unique random value at deploy time.
+PROBE_TOKEN=
