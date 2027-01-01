@@ -57,19 +57,21 @@ function taipeiTimeString(date){
  return pad(hour)+':'+pad(minute);
 }
 function cleanTime(v,issue,drawDate){
- const s=String(v||'');
- const iso=s.match(/T(\d{2}):(\d{2})/);
- if(iso){
-  if(/Z$|[+-]\d{2}:\d{2}$/.test(s)){
-   const parsed=new Date(s);
-   if(!Number.isNaN(parsed.getTime()))return taipeiTimeString(parsed);
-  }
-  const mins=(+iso[1]*60 + +iso[2] + 480)%(24*60);return pad(Math.floor(mins/60))+':'+pad(mins%60)
+ const s=String(v||'').trim();
+ const scheduled=scheduledOfficialDrawTime(issue,drawDate);
+ const fallback=()=>scheduled?taipeiTimeString(new Date(scheduled)):'—';
+ // PostgreSQL returns timestamps with a space and short UTC offset (+00).
+ // Normalize these without relying on Safari's non-ISO Date.parse behavior.
+ if(/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}/.test(s)&&!s.startsWith('0001-01-01')){
+  let normalized=s.replace(' ','T').replace(/([+-]\d{2})$/,'$1:00').replace(/([+-]\d{2})(\d{2})$/,'$1:$2');
+  if(!/(?:Z|[+-]\d{2}:\d{2})$/i.test(normalized))normalized+='Z';
+  const parsed=new Date(normalized);
+  if(!Number.isNaN(parsed.getTime()))return taipeiTimeString(parsed);
+  return fallback();
  }
  const m=s.match(/^(\d{1,2}):(\d{2})$/);
- if(!m){const scheduled=scheduledOfficialDrawTime(issue,drawDate);return scheduled?taipeiTimeString(new Date(scheduled)):'—'}
- const hour=+m[1],minute=+m[2],reported=(hour*60+minute)%(24*60);
- const scheduled=scheduledOfficialDrawTime(issue,drawDate);
+ if(!m||+m[1]>23||+m[2]>59)return fallback();
+ const hour=+m[1],minute=+m[2],reported=hour*60+minute;
  if(scheduled){
   const expectedParts=taipeiTimeParts(new Date(scheduled)),expected=Number(expectedParts.find(p=>p.type==='hour')?.value)*60+Number(expectedParts.find(p=>p.type==='minute')?.value);
   if((reported+480)%(24*60)===expected)return pad(Math.floor(expected/60))+':'+pad(expected%60);
@@ -121,14 +123,17 @@ function showSavedDay(day){
 }
 const officialSyncSignatures=new Map();
 function scheduledOfficialDrawTime(issue,drawDate){
- const parts=String(drawDate||'').split('-').map(Number);
- if(parts.length!==3||parts.some(n=>!Number.isFinite(n)))return null;
- const dayOffset=Math.round((Date.UTC(parts[0],parts[1]-1,parts[2])-Date.UTC(2026,8,24))/86400000);
- const expectedLast=115054201+dayOffset*203,firstIssue=expectedLast-202;
- const drawIndex=Number(issue)-firstIssue;
+ const day=String(drawDate||''),term=String(issue||'').trim();
+ if(!/^\d{4}-\d{2}-\d{2}$/.test(day)||!/^\d{9}$/.test(term))return null;
+ const dayStart=Date.parse(day+'T00:00:00Z');
+ if(!Number.isFinite(dayStart)||new Date(dayStart).toISOString().slice(0,10)!==day)return null;
+ const year=Number(day.slice(0,4)),rocYear=year-1911;
+ // Issue numbering restarts every January 1 (e.g. 116000001).
+ const dayOffset=(dayStart-Date.UTC(year,0,1))/86400000;
+ const firstIssue=rocYear*1000000+dayOffset*203+1;
+ const drawIndex=Number(term)-firstIssue;
  if(!Number.isInteger(drawIndex)||drawIndex<0||drawIndex>=203)return null;
- const minutes=425+drawIndex*5-480;
- return new Date(Date.UTC(parts[0],parts[1]-1,parts[2],0,minutes)).toISOString();
+ return new Date(dayStart+(425+drawIndex*5-480)*60000).toISOString();
 }
 function normalizeOfficialDraw(row,drawDate){
  if(!row)return null;
@@ -624,7 +629,7 @@ window.addEventListener('pageshow',()=>{connectDrawStream();connectMqtt()});
 function tickClock(){document.getElementById('liveClock').textContent=new Intl.DateTimeFormat('zh-TW',{timeZone:'Asia/Taipei',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'}).format(new Date())}tickClock();setInterval(tickClock,1000);
 // Diagnostic mode: keep the island visible but stop repositioning it on every
 // visualViewport scroll event. This isolates Safari's scroll-linked style updates.
-const distributionBuild='20261118-annotation-storage-diagnostics-v12';
+const distributionBuild='20270101-annual-issue-time-v13';
 const island=document.getElementById('dynamicIsland');
 // A fixed element is positioned in the layout viewport on iPad Safari.
 // Translate to the visual viewport so it remains visible while pinch-zoomed.
