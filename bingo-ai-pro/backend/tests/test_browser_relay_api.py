@@ -74,6 +74,28 @@ class BrowserRelayTests(unittest.TestCase):
         self.assertEqual(logged["queue_wait_ms"], 4)
         self.assertGreaterEqual(logged["duration_ms"], 0)
 
+    def test_new_year_issue_accepted_and_missing_time_filled(self):
+        from datetime import datetime, timezone
+
+        class FrozenDateTime(datetime):
+            @classmethod
+            def now(cls, tz=None):
+                return datetime(2027, 1, 1, 5, 0, tzinfo=timezone.utc).astimezone(tz)
+
+        row = {"issue": "116000067", "draw_time": None,
+               "numbers": list(range(1, 21)), "super_number": 19}
+        with patch.object(self.api, "datetime", FrozenDateTime):
+            batch = self.api.BrowserOfficialBatch(draw_date="2027-01-01", draws=[row])
+            result = self.api.api_official_browser_ingest(batch, self.origin)
+            self.assertEqual(result["saved"], 1)
+            self.assertEqual(self.received[0]["draw_time"], "2027-01-01T04:35:00+00:00")
+            self.assertEqual(self.published, ["116000067"])
+            for invalid in ("115074096", "116000204"):
+                batch = self.api.BrowserOfficialBatch(draw_date="2027-01-01", draws=[{**row, "issue": invalid}])
+                with self.assertRaises(HTTPException) as err:
+                    self.api.api_official_browser_ingest(batch, self.origin)
+                self.assertEqual(err.exception.status_code, 400)
+
     def test_cloud_fallback_is_retryable_not_confirmed(self):
         self.api.save_official_draws = lambda rows: {"status":"ok","saved":1,"storage":"sqlite"}
         with self.assertRaises(HTTPException) as err:

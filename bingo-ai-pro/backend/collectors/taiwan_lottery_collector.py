@@ -7,6 +7,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from services.http_client import safe_get_json
+from services.bingo_schedule import scheduled_draw_time as _scheduled_draw_time
 
 logger = logging.getLogger(__name__)
 
@@ -14,33 +15,6 @@ OFFICIAL_BINGO_URL = "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/BingoResul
 OFFICIAL_BINGO_LATEST_URL = "https://api.taiwanlottery.com/TLCAPIWeB/Lottery/LatestBingoResult"
 TAIPEI_TZ = ZoneInfo("Asia/Taipei")
 _LAST_FETCH_DIAGNOSTICS: list[dict] = []
-
-BINGO_DRAWS_PER_DAY = 203
-BINGO_FIRST_DRAW_HOUR = 7
-BINGO_FIRST_DRAW_MINUTE = 5
-BINGO_DRAW_INTERVAL_MINUTES = 5
-# Verified production anchor: 2026-09-24 final draw 115054201 at 23:55.
-BINGO_SCHEDULE_ANCHOR_DATE = date(2026, 9, 24)
-BINGO_SCHEDULE_ANCHOR_LAST_ISSUE = 115054201
-
-
-def _scheduled_draw_time(issue: Any, open_date: str | date) -> str | None:
-    try:
-        issue_number = int(issue)
-        draw_date = open_date if isinstance(open_date, date) else date.fromisoformat(str(open_date))
-    except Exception:
-        return None
-    day_offset = (draw_date - BINGO_SCHEDULE_ANCHOR_DATE).days
-    expected_last_issue = BINGO_SCHEDULE_ANCHOR_LAST_ISSUE + day_offset * BINGO_DRAWS_PER_DAY
-    first_issue = expected_last_issue - (BINGO_DRAWS_PER_DAY - 1)
-    draw_index = issue_number - first_issue
-    if not 0 <= draw_index < BINGO_DRAWS_PER_DAY:
-        return None
-    local_midnight = datetime(draw_date.year, draw_date.month, draw_date.day, tzinfo=TAIPEI_TZ)
-    minutes = BINGO_FIRST_DRAW_HOUR * 60 + BINGO_FIRST_DRAW_MINUTE + draw_index * BINGO_DRAW_INTERVAL_MINUTES
-    local_draw_time = local_midnight.replace(hour=0, minute=0) + timedelta(minutes=minutes)
-    return local_draw_time.astimezone(timezone.utc).isoformat()
-
 
 def _as_int(value: Any) -> int | None:
     try:

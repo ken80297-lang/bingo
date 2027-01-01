@@ -19,6 +19,7 @@ from services.official_verification import (
 )
 from database.official_draw_store import save_official_draws
 from services.distribution_events import publish_draw
+from services.bingo_schedule import issue_range, scheduled_draw_time
 
 router = APIRouter(prefix="/api/official", tags=["Official Verification"])
 
@@ -93,14 +94,12 @@ def api_official_browser_ingest(payload: BrowserOfficialBatch, request: Request)
     if payload.draw_date > taipei_today.date():
         raise HTTPException(status_code=400, detail="future draw date is not allowed")
 
-    day_offset = (payload.draw_date - date(2026, 9, 24)).days
-    expected_last_issue = 115054201 + day_offset * 203
-    first_issue = expected_last_issue - 202
+    first_issue, expected_last_issue = issue_range(payload.draw_date)
     prepared = []
     seen = set()
     for draw in payload.draws:
         issue = str(draw.issue).strip()
-        if not issue.isdigit() or not first_issue <= int(issue) <= expected_last_issue:
+        if len(issue) != 9 or not issue.isascii() or not issue.isdigit() or not first_issue <= int(issue) <= expected_last_issue:
             raise HTTPException(status_code=400, detail=f"issue does not match draw date: {issue}")
         numbers = [int(number) for number in draw.numbers]
         if len(set(numbers)) != 20 or any(number < 1 or number > 80 for number in numbers):
@@ -113,7 +112,7 @@ def api_official_browser_ingest(payload: BrowserOfficialBatch, request: Request)
         prepared.append({
             "issue": issue,
             "draw_date": payload.draw_date,
-            "draw_time": draw.draw_time,
+            "draw_time": draw.draw_time or scheduled_draw_time(issue, payload.draw_date),
             "numbers": numbers,
             "open_order_numbers": numbers,
             "super_number": draw.super_number,
